@@ -196,6 +196,38 @@ private func slot0(_ repo: TempRepo, _ cache: TempDir) -> SlotPaths {
     #expect(try await repo.git.run(["-C", slotTree.string, "rev-parse", "--symbolic-full-name", "HEAD"]) == "HEAD\n")
   }
 
+  /// A slot checked out at an older commit with no manifest (a crash right after `worktree add`) keeps its HEAD
+  /// through an interrupted mirror, so the next run still deletes files only that commit had.
+  @Test func interruptedMirrorKeepsOldHeadForCleanup() async throws {
+    let repo: TempRepo = try await TempRepo()
+    try repo.createFile("old.swift", content: "let old = 1\n")
+    try await repo.git.run(["add", "old.swift"])
+    try await repo.git.run(["commit", "-q", "-m", "old"])
+    let wt: FilePath = try await repo.addWorktree(name: "agent-1")
+    try await repo.git.run(["-C", wt.string, "rm", "-q", "old.swift"])
+    try await repo.git.run(["-C", wt.string, "commit", "-q", "-m", "drop old"])
+    let cache: TempDir = try TempDir()
+    let slot: SlotPaths = slot0(repo, cache)
+    try SlotLayout(cacheRoot: cache.path, repoKey: RepoKey.make(mainRoot: repo.root.string)).create(0)
+    try await repo.git.addWorktree(at: slot.tree, commit: "HEAD")
+    let tree: FilePath = realPath(slot.tree)
+    let oldHead: String = try await repo.git.run(["-C", tree.string, "rev-parse", "HEAD"])
+
+    let unreadable: FilePath = wt.appending("locked.txt")
+    let fd: FileDescriptor = try FileDescriptor.open(
+      unreadable, .writeOnly, options: [.create], permissions: [.ownerReadWrite])
+    try fd.closeAfter { _ = try fd.writeAll("x".utf8) }
+    try check(chmod(unreadable.string, 0))
+    #expect(try await run(["/usr/bin/true"], cwd: wt, cache: cache).status == 70)
+    #expect(try await repo.git.run(["-C", tree.string, "rev-parse", "HEAD"]) == oldHead)
+
+    try check(chmod(unreadable.string, 0o644))
+    #expect(try await run(["/usr/bin/true"], cwd: wt, cache: cache).status == 0)
+    #expect(try Dir.open(tree).entry("old.swift") == nil)
+    let agentHead: String = try await repo.git.run(["-C", wt.string, "rev-parse", "HEAD"])
+    #expect(try await repo.git.run(["-C", tree.string, "rev-parse", "HEAD"]) == agentHead)
+  }
+
   @Test func untrackedNestedRepositoryIsSkipped() async throws {
     let repo: TempRepo = try await TempRepo()
     let wt: FilePath = try await repo.addWorktree(name: "agent-1")

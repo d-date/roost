@@ -92,11 +92,12 @@ public enum Runner {
     let slotGit: Git = Git(slotRoot)
     let slotHead: String? = try await slotGit.head()
     let tracked: Set<String> = Set(try await source.trackedAt(slotHead ?? head))
-    if slotHead != head { try await slotGit.resetMixed(to: head) }
     mirrored(
       try Mirror.sync(
         sourceRoot: tree.root, slotTree: slotRoot, inputs: try await source.inputs(), trackedAtSlotHead: tracked,
         manifest: slot.manifest))
+    // After the mirror: until it completes, the old HEAD is the only record of paths only it tracked.
+    if slotHead != head { try await slotGit.resetMixed(to: head) }
 
     guard let runner: ProcessIdentity = ProcessIdentity.of(getpid()) else { throw RunnerError(description: "no self") }
     var owner: OwnerRecord = OwnerRecord(

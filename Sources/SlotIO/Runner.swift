@@ -174,6 +174,7 @@ public enum Runner {
     }
     var group: ProcessIdentity? = nil
     var spawned: Bool = false
+    var handed: Bool = false
     let status: TerminationStatus
     do {
       status = try await Subprocess.run(
@@ -197,6 +198,7 @@ public enum Runner {
         #endif
         forwardGroup = pid
         if pendingSignal != 0 { _ = kill(-pid, pendingSignal) }
+        handed = handTerminal(to: pid)
         _ = kill(pid, SIGCONT)
         let sources: [(CInt, FileDescriptor)] = [(out.read, stdout), (err.read, stderr)]
         let stopRead: CInt = stop.read
@@ -207,7 +209,16 @@ public enum Runner {
           }
         }
         // ponytail: 50 ms poll on the leader; a kqueue NOTE_EXIT wait if the latency ever matters.
-        while leader.isAlive { try? await Task.sleep(for: .milliseconds(50)) }
+        while leader.isAlive {
+          try? await Task.sleep(for: .milliseconds(50))
+          // A build stopped by job control (Ctrl-Z, or SIGTTIN while we lack the terminal): stop with it, as a shell
+          // job would, so the shell regains the terminal; on `fg`, hand the terminal back and continue the build.
+          guard isatty(0) != 0, leader.isStopped else { continue }
+          if handed { takeTerminalBack() }
+          _ = kill(getpid(), SIGTSTP)
+          handed = handTerminal(to: pid)
+          _ = kill(-pid, SIGCONT)
+        }
         Busy.terminate(leader)
         // The pgid may be reused once the leader is reaped; stop forwarding to it first.
         forwardGroup = 0
@@ -216,10 +227,12 @@ public enum Runner {
       }.terminationStatus
     } catch {
       drain(group)
+      if handed { takeTerminalBack() }
       if !spawned { throw RunnerError(description: "\(error)", spawnFailed: true) }
       throw error
     }
     drain(group)
+    if handed { takeTerminalBack() }
     return exitStatus(status)
   }
 
@@ -319,6 +332,27 @@ public enum Runner {
   private static func say(_ line: String, to fd: FileDescriptor) {
     _ = try? fd.writeAll((line + "\n").utf8)
   }
+}
+
+/// Makes `pgid` the foreground group of the terminal on stdin, if stdin is a terminal whose foreground group is
+/// ours (an interactive `roost run`); otherwise changes nothing. A build in its own group would otherwise get
+/// SIGTTIN on reading the terminal. Returns whether the terminal was handed over.
+private func handTerminal(to pgid: pid_t) -> Bool {
+  guard isatty(0) != 0, tcgetpgrp(0) == getpgrp() else { return false }
+  return withoutTTOU { tcsetpgrp(0, pgid) == 0 }
+}
+
+private func takeTerminalBack() { _ = withoutTTOU { tcsetpgrp(0, getpgrp()) } }
+
+/// tcsetpgrp from a background group raises SIGTTOU unless it is blocked.
+private func withoutTTOU<T>(_ body: () -> T) -> T {
+  var block: sigset_t = sigset_t()
+  var old: sigset_t = sigset_t()
+  sigemptyset(&block)
+  sigaddset(&block, SIGTTOU)
+  pthread_sigmask(SIG_BLOCK, &block, &old)
+  defer { pthread_sigmask(SIG_SETMASK, &old, nil) }
+  return body()
 }
 
 /// Returns the replaced actions. A signal already ignored (`nohup`) stays ignored.

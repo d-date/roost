@@ -283,3 +283,101 @@ private func hookInput(cwd: FilePath, command: String) -> String {
     #expect(result.terminationStatus == .exited(3))
   }
 }
+
+/// Runs `roost <args>` under `/bin/sh` as the leader of a new session whose stdin, stdout and stderr are the pty
+/// slave `slave`. The pty becomes the session's controlling terminal and roost runs in its foreground group, as a
+/// command typed at an interactive shell does.
+private func spawnOnTerminal(_ args: [String], slave: String, cwd: FilePath, home: FilePath) throws -> pid_t {
+  var attr: posix_spawnattr_t? = nil
+  posix_spawnattr_init(&attr)
+  defer { posix_spawnattr_destroy(&attr) }
+  posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETSID))
+  var actions: posix_spawn_file_actions_t? = nil
+  posix_spawn_file_actions_init(&actions)
+  defer { posix_spawn_file_actions_destroy(&actions) }
+  posix_spawn_file_actions_addopen(&actions, 0, slave, O_RDWR, 0)
+  posix_spawn_file_actions_adddup2(&actions, 0, 1)
+  posix_spawn_file_actions_adddup2(&actions, 0, 2)
+  posix_spawn_file_actions_addchdir_np(&actions, cwd.string)
+  let overrides: [String: String] = [
+    "HOME": home.string, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_AUTHOR_NAME": "Test",
+    "GIT_AUTHOR_EMAIL": "test@test.example", "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@test.example",
+  ]
+  var env: [String] = []
+  var p: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?> = environ
+  while let entry: UnsafeMutablePointer<CChar> = p.pointee {
+    let s: String = String(cString: entry)
+    if let eq: String.Index = s.firstIndex(of: "="), overrides[String(s[..<eq])] == nil { env.append(s) }
+    p += 1
+  }
+  env += overrides.map { (k: String, v: String) -> String in "\(k)=\(v)" }
+  // `; exit` keeps sh from exec'ing roost, so sh stays the session leader.
+  let argv: [String] = ["sh", "-c", "\"$0\" \"$@\"; exit $?", binary] + args
+  var cenv: [UnsafeMutablePointer<CChar>?] = env.map { (s: String) -> UnsafeMutablePointer<CChar>? in strdup(s) } + [nil]
+  var cargs: [UnsafeMutablePointer<CChar>?] = argv.map { (a: String) -> UnsafeMutablePointer<CChar>? in strdup(a) } + [nil]
+  defer { for q in cargs + cenv { free(q) } }
+  var pid: pid_t = 0
+  let rc: Int32 = posix_spawn(&pid, "/bin/sh", &actions, &attr, &cargs, &cenv)
+  guard rc == 0 else { throw Errno(rawValue: rc) }
+  return pid
+}
+
+extension CLITests {
+  /// A build that reads its terminal must get the terminal, not stop on SIGTTIN and hang `roost run`. With
+  /// `suspend`, Ctrl-Z first stops the build; sh does no job control here, so roost's group is orphaned, its own
+  /// SIGTSTP is discarded, and it must hand the terminal back and continue the build instead of waiting forever.
+  @Test(arguments: [false, true]) func buildReadingTheTerminalRuns(suspend: Bool) async throws {
+    let box: Sandbox = try await Sandbox()
+    let master: Int32 = posix_openpt(O_RDWR | O_NOCTTY)
+    #expect(master >= 0)
+    defer { _ = close(master) }
+    #expect(grantpt(master) == 0 && unlockpt(master) == 0)
+    let slave: String = String(cString: ptsname(master))
+
+    let pid: pid_t = try spawnOnTerminal(
+      ["run", "--slot-count", "1", "--", "/usr/bin/tr", "a-z", "A-Z"], slave: slave, cwd: box.worktree, home: box.home)
+    if suspend {
+      let slot: SlotPaths = box.layout.slot(0)
+      for _ in 0..<500 {
+        if let g: ProcessIdentity = ((try? OwnerRecord.read(from: slot.owner)) ?? nil)?.group, !g.isStopped { break }
+        try await Task.sleep(for: .milliseconds(20))
+      }
+      try await Task.sleep(for: .milliseconds(300))
+      var ctrlZ: UInt8 = 0x1a
+      _ = write(master, &ctrlZ, 1)
+      try await Task.sleep(for: .milliseconds(300))
+    }
+    _ = "hello\n".withCString { (s: UnsafePointer<CChar>) -> Int in write(master, s, 6) }
+    var eof: UInt8 = 4
+    _ = write(master, &eof, 1)
+
+    var output: [UInt8] = []
+    var status: Int32 = 0
+    var exited: Bool = false
+    let deadline: ContinuousClock.Instant = ContinuousClock.now + .seconds(15)
+    var chunk: [UInt8] = [UInt8](repeating: 0, count: 4096)
+    while ContinuousClock.now < deadline {
+      var fds: [pollfd] = [pollfd(fd: master, events: Int16(POLLIN), revents: 0)]
+      if poll(&fds, 1, 100) > 0 {
+        let n: Int = read(master, &chunk, chunk.count)
+        if n > 0 { output += chunk[..<n] }
+      }
+      if waitpid(pid, &status, WNOHANG) == pid {
+        exited = true
+        break
+      }
+    }
+    if !exited {
+      _ = kill(-pid, SIGKILL)
+      _ = waitpid(pid, &status, 0)
+      for left in ProcessProbe.pids(withCwdUnder: realPath(box.layout.slot(0).tree).string) { kill(left, SIGKILL) }
+    }
+    #expect(exited)
+    // After Ctrl-Z and the continue, macOS `tr` reports EINTR from its read and exits 1: it was continued, not left
+    // stopped, which is what this case checks.
+    if suspend { return }
+    #expect(exited && status == 0)
+    // `tr` upper-cases what it read; the terminal's own echo is lower case.
+    #expect(String(decoding: output, as: UTF8.self).contains("HELLO"))
+  }
+}

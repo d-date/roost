@@ -1,0 +1,244 @@
+import Darwin
+import SlotCore
+import SlotJSON
+import Subprocess
+import SystemPackage
+import Testing
+@testable import SlotIO
+
+/// `swift build` puts the product next to the test bundle's build products.
+private let binary: String = FilePath(#filePath).removingLastComponent().removingLastComponent()
+  .removingLastComponent().appending(".build/debug/roost").string
+
+private struct Captured {
+  let status: Int32
+  let out: String
+  let err: String
+}
+
+/// A temporary main checkout with one agent worktree, and a temporary HOME holding the cache root and config.
+private final class Sandbox {
+  let home: FilePath
+  let main: FilePath
+  let worktree: FilePath
+  private let dir: TempDirectory
+
+  init() async throws {
+    dir = try TempDirectory()
+    home = dir.path.appending("home")
+    main = dir.path.appending("repo")
+    _ = try Dir.open(dir.path).descend(FilePath("home/Library/Caches"), create: true)
+    _ = try Dir.open(dir.path).descend(FilePath("repo/.claude/worktrees"), create: true)
+    let git: Git = Git(main, environment: Sandbox.environment(home: home))
+    try await git.run(["init", "-q"])
+    try await git.run(["commit", "-q", "--allow-empty", "-m", "initial"])
+    worktree = main.appending(".claude/worktrees/agent-1")
+    try await git.addWorktree(at: worktree, commit: "HEAD")
+  }
+
+  static func environment(home: FilePath) -> Subprocess.Environment {
+    .inherit.updating([
+      "HOME": home.string, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_AUTHOR_NAME": "Test",
+      "GIT_AUTHOR_EMAIL": "test@test.example", "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@test.example",
+    ])
+  }
+
+  var environment: Subprocess.Environment { Sandbox.environment(home: home) }
+
+  var layout: SlotLayout {
+    SlotLayout(cacheRoot: home.appending("Library/Caches/roost"), repoKey: RepoKey.make(mainRoot: main.string))
+  }
+
+  func roost(_ args: [String], cwd: FilePath? = nil, stdin: String = "") async throws -> Captured {
+    let result: ExecutionResult<Void, BytesOutput, BytesOutput> = try await Subprocess.run(
+      .path(.init(binary)), arguments: Arguments(args),
+      environment: environment,
+      workingDirectory: .init((cwd ?? worktree).string), input: .array(Array(stdin.utf8)),
+      output: .bytes(limit: 1 << 20), error: .bytes(limit: 1 << 20))
+    let status: Int32
+    switch result.terminationStatus {
+    case .exited(let code): status = code
+    case .signaled(let signal): status = 128 + signal
+    }
+    return Captured(
+      status: status, out: String(decoding: result.standardOutput, as: UTF8.self),
+      err: String(decoding: result.standardError, as: UTF8.self))
+  }
+
+  func writeRepoConfig(_ text: String) throws {
+    let fd: FileDescriptor = try FileDescriptor.open(
+      main.appending(".roost.json"), .writeOnly, options: [.create, .truncate],
+      permissions: [.ownerReadWrite])
+    try fd.closeAfter { _ = try fd.writeAll(text.utf8) }
+  }
+}
+
+/// Resolved like the paths `roost` reports, so `/var` vs `/private/var` never differs.
+private final class TempDirectory {
+  let path: FilePath
+
+  init() throws {
+    let base: String = getenv("TMPDIR").map { (p: UnsafeMutablePointer<CChar>) -> String in String(cString: p) } ?? "/tmp"
+    var template: [CChar] = Array(FilePath(base).appending("slot-cli-XXXXXX").string.utf8CString)
+    guard mkdtemp(&template) != nil else { throw Errno(rawValue: errno) }
+    path = realPath(FilePath(platformString: template))
+  }
+
+  deinit { try? Dir.open(path.removingLastComponent()).removeTree(path.lastComponent!.string) }
+}
+
+private func hookInput(cwd: FilePath, command: String) -> String {
+  String(
+    decoding: JSON.serialize(
+      .object([
+        "hook_event_name": .string("PreToolUse"), "tool_name": .string("Bash"), "cwd": .string(cwd.string),
+        "tool_input": .object(["command": .string(command), "description": .string("build")]),
+      ])), as: UTF8.self)
+}
+
+@Suite(.serialized) struct CLITests {
+  @Test func hookRewritesRoutedCommandInSourceTree() async throws {
+    let box: Sandbox = try await Sandbox()
+    let r: Captured = try await box.roost(["hook", "pre-tool-use"], stdin: hookInput(cwd: box.worktree, command: "swift build"))
+    #expect(r.status == 0)
+    let out: JSONValue = try JSON.parse(Array(r.out.utf8))
+    #expect(out["hookSpecificOutput"]?["updatedInput"]?["command"]?.string == "roost run -- swift build")
+    #expect(out["hookSpecificOutput"]?["updatedInput"]?["description"]?.string == "build")
+    #expect(out["hookSpecificOutput"]?["permissionDecision"] == nil)
+  }
+
+  @Test func hookLeavesOtherInputUnchanged() async throws {
+    let box: Sandbox = try await Sandbox()
+    for input in [hookInput(cwd: box.main, command: "swift build"), hookInput(cwd: box.worktree, command: "ls"), "{"] {
+      let r: Captured = try await box.roost(["hook", "pre-tool-use"], stdin: input)
+      #expect(r.status == 0)
+      #expect(r.out.isEmpty)
+    }
+  }
+
+  @Test func hookUsesRepoRoutedCommands() async throws {
+    let box: Sandbox = try await Sandbox()
+    try box.writeRepoConfig(#"{"routedCommands": ["make"]}"#)
+    let r: Captured = try await box.roost(["hook", "pre-tool-use"], stdin: hookInput(cwd: box.worktree, command: "make test"))
+    #expect(try JSON.parse(Array(r.out.utf8))["hookSpecificOutput"]?["updatedInput"]?["command"]?.string
+      == "roost run -- make test")
+  }
+
+  @Test func runTimesOutWhenEverySlotIsLeased() async throws {
+    let box: Sandbox = try await Sandbox()
+    try box.layout.create(0)
+    guard let held: SlotLease = try SlotLease(tryLocking: box.layout.slot(0)) else {
+      Issue.record("slot 0 should be free")
+      return
+    }
+    let r: Captured = try await box.roost(["run", "--slot-count", "1", "--timeout", "1", "--", "/usr/bin/true"])
+    #expect(r.status == 75)
+    _ = held.slot
+  }
+
+  @Test func runPassesExitStatusThrough() async throws {
+    let box: Sandbox = try await Sandbox()
+    #expect(try await box.roost(["run", "--", "/bin/sh", "-c", "exit 7"]).status == 7)
+  }
+
+  @Test func invalidConfigIsRejected() async throws {
+    let box: Sandbox = try await Sandbox()
+    try box.writeRepoConfig(#"{"gcMaxAgeDays": 0}"#)
+    for args in [["run", "--", "/usr/bin/true"], ["gc"], ["status"]] {
+      let r: Captured = try await box.roost(args)
+      #expect(args[0] == "run" ? r.status == 78 : r.status != 0)
+      #expect(r.err.contains("gcMaxAgeDays"))
+    }
+  }
+
+  @Test func slotCountOptionIsBounded() async throws {
+    let box: Sandbox = try await Sandbox()
+    for count in ["0", "65"] {
+      let r: Captured = try await box.roost(["run", "--slot-count", count, "--", "/usr/bin/true"])
+      #expect(r.status == 64)
+      #expect(r.err.contains("--slot-count must be from 1 to 64"))
+    }
+    #expect(try await box.roost(["run", "--slot-count", "64", "--", "/usr/bin/true"]).status == 0)
+  }
+
+  @Test func statusReportsLastUser() async throws {
+    let box: Sandbox = try await Sandbox()
+    #expect(try await box.roost(["run", "--", "/usr/bin/true"]).status == 0)
+    let r: Captured = try await box.roost(["status", "--json"])
+    #expect(r.status == 0)
+    let rows: [JSONValue] = try #require(try JSON.parse(Array(r.out.utf8)).array)
+    #expect(rows.count == 1)
+    #expect(rows.first?["slot"]?.int == 0)
+    #expect(rows.first?["state"]?.string == "free")
+    #expect(rows.first?["sourceRoot"]?.string == box.worktree.string)
+    #expect((rows.first?["bytes"]?.int ?? 0) > 0)
+    #expect(rows.first?["usedAt"]?.int != nil)
+    let text: Captured = try await box.roost(["status"])
+    #expect(text.out.hasPrefix("slot-0 free "))
+    #expect(text.out.contains(box.worktree.string))
+  }
+
+  @Test func killedBeforeContinueIsReclaimed() async throws {
+    let box: Sandbox = try await Sandbox()
+    let slot: SlotPaths = box.layout.slot(0)
+    let group: ProcessIdentity? = try await Subprocess.run(
+      .path(.init(binary)), arguments: ["run", "--slot-count", "1", "--", "/bin/sleep", "300"],
+      environment: box.environment.updating(["ROOST_TEST_PAUSE_BEFORE_CONT": "1"]),
+      workingDirectory: .init(box.worktree.string), input: .none, output: .discarded, error: .discarded
+    ) { (execution: Execution<NoInput, DiscardedOutput, DiscardedOutput>) async throws -> ProcessIdentity? in
+      defer { _ = kill(execution.processIdentifier.value, SIGKILL) }
+      for _ in 0..<500 {
+        if let group: ProcessIdentity = ((try? OwnerRecord.read(from: slot.owner)) ?? nil)?.group {
+          #expect(group.isStopped)
+          return group
+        }
+        try await Task.sleep(for: .milliseconds(20))
+      }
+      return nil
+    }.closureResult
+    let child: ProcessIdentity = try #require(group)
+    defer { if Busy.groupIsAlive(child) { _ = kill(-child.pid, SIGKILL) } }
+
+    let r: Captured = try await box.roost(["run", "--slot-count", "1", "--timeout", "10", "--", "/usr/bin/true"])
+    #expect(r.status == 0)
+    #expect(!child.isAlive)
+    #expect(ProcessProbe.pids(withCwdUnder: realPath(slot.tree).string).isEmpty)
+  }
+
+  @Test func interruptIsForwardedToTheBuild() async throws {
+    let box: Sandbox = try await Sandbox()
+    let slot: SlotPaths = box.layout.slot(0)
+    let result: ExecutionResult<ContinuousClock.Duration, DiscardedOutput, DiscardedOutput> = try await Subprocess.run(
+      .path(.init(binary)), arguments: ["run", "--", "/bin/sh", "-c", "trap 'exit 9' INT; sleep 30"],
+      environment: box.environment, workingDirectory: .init(box.worktree.string), input: .none, output: .discarded,
+      error: .discarded
+    ) { (execution: Execution<NoInput, DiscardedOutput, DiscardedOutput>) async throws -> ContinuousClock.Duration in
+      for _ in 0..<500 {
+        if let group: ProcessIdentity = ((try? OwnerRecord.read(from: slot.owner)) ?? nil)?.group, !group.isStopped {
+          break
+        }
+        try await Task.sleep(for: .milliseconds(20))
+      }
+      // Lets the shell install its trap after SIGCONT.
+      try await Task.sleep(for: .milliseconds(300))
+      let start: ContinuousClock.Instant = ContinuousClock.now
+      _ = kill(execution.processIdentifier.value, SIGINT)
+      while ProcessIdentity.of(execution.processIdentifier.value)?.isAlive == true {
+        if ContinuousClock.now - start > .seconds(10) { break }
+        try await Task.sleep(for: .milliseconds(20))
+      }
+      return ContinuousClock.now - start
+    }
+    #expect(result.terminationStatus == .exited(9))
+    #expect(result.closureResult < .seconds(5))
+  }
+
+  @Test func ignoredHangupStaysIgnored() async throws {
+    let box: Sandbox = try await Sandbox()
+    let script: String = #"trap '' HUP; exec "$0" run -- /bin/sh -c 'kill -HUP $PPID; sleep 0.3; exit 3'"#
+    let result: ExecutionResult<Void, DiscardedOutput, DiscardedOutput> = try await Subprocess.run(
+      .path("/bin/sh"), arguments: ["-c", script, binary], environment: box.environment,
+      workingDirectory: .init(box.worktree.string), input: .none, output: .discarded, error: .discarded)
+    #expect(result.terminationStatus == .exited(3))
+  }
+}

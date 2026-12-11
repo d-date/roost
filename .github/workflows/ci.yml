@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+    branches: [main, feat/**]
+  pull_request:
+
+jobs:
+  build-and-test:
+    # Runner label "xcode-27" per the actions/runner-images labels table (arm64, macOS 27).
+    # Xcode 27.2 (build 27B52) at /Applications/Xcode_27.2.app ships Swift 6.4.2.
+    # swift-tools-version: 6.4 requires Swift 6.4+.
+    runs-on: xcode-27
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+
+      - name: Verify Swift 6.4
+        run: |
+          swift --version 2>&1
+          swift --version 2>&1 | grep -E 'Swift version 6\.4\.' || {
+            echo "Expected Swift 6.4.x; got $(swift --version 2>&1 | head -1)"
+            exit 1
+          }
+
+      - name: Build (clean)
+        id: build-clean
+        run: |
+          set -o pipefail
+          start=$SECONDS
+          swift build \
+            -Xswiftc -warn-long-function-bodies=100 \
+            -Xswiftc -warn-long-expression-type-checking=100 \
+            2>&1 | tee build.log
+          echo "seconds=$((SECONDS - start))" >> "$GITHUB_OUTPUT"
+
+      - name: Fail on slow type-check
+        run: |
+          if grep -E "took [0-9]+ms to type-check" build.log; then
+            echo "Build log contains slow type-check warnings. Tighten the code or raise the threshold."
+            exit 1
+          fi
+
+      - name: Build (one-file incremental)
+        id: build-incr
+        run: |
+          set -o pipefail
+          echo "" >> Sources/SlotCore/Config.swift
+          start=$SECONDS
+          swift build \
+            -Xswiftc -warn-long-function-bodies=100 \
+            -Xswiftc -warn-long-expression-type-checking=100 \
+            2>&1
+          echo "seconds=$((SECONDS - start))" >> "$GITHUB_OUTPUT"
+
+      - name: Test
+        run: swift test
+
+      - name: Summary
+        if: always()
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+          | Build | Seconds |
+          |-------|---------|
+          EOF
+          echo "| Clean | ${{ steps.build-clean.outputs.seconds }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Incremental (one file) | ${{ steps.build-incr.outputs.seconds }} |" >> "$GITHUB_STEP_SUMMARY"

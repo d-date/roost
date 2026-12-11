@@ -1,0 +1,315 @@
+import Darwin
+import Dispatch
+import SlotCore
+import Subprocess
+import SystemPackage
+
+// ponytail: `Synchronization.Atomic` needs macOS 15 and the package targets 14; an aligned Int32 store is
+// single-copy atomic on arm64 and x86_64, which is all the handlers need. Switch to Atomic when the floor is 15.
+/// The build's pgid while it runs, for the signal handlers; 0 before spawn.
+nonisolated(unsafe) private var forwardGroup: Int32 = 0
+/// A signal that arrived after the handlers were installed but before the pgid was known.
+nonisolated(unsafe) private var pendingSignal: Int32 = 0
+private let forwardedSignals: [Int32] = [SIGINT, SIGTERM, SIGHUP]
+
+private struct RunnerError: Error, CustomStringConvertible {
+  let description: String
+  /// The build could not be started (for example, command not found): exits 127 like a shell.
+  var spawnFailed: Bool = false
+}
+
+public enum Runner {
+  /// The whole of `roost run`. Returns the process exit status.
+  public static func run(
+    command: [String], cwd: FilePath, config: Config, cacheRoot: FilePath, timeout: Duration?,
+    afterRun: (SlotLayout, Config) async -> Void
+  ) async -> Int32 {
+    await run(
+      command: command, cwd: cwd, config: config, cacheRoot: cacheRoot, timeout: timeout, afterRun: afterRun,
+      stdout: .standardOutput, stderr: .standardError, mirrored: { (_: MirrorStats) in })
+  }
+
+  static func run(
+    command: [String], cwd: FilePath, config: Config, cacheRoot: FilePath, timeout: Duration?,
+    afterRun: (SlotLayout, Config) async -> Void, stdout: FileDescriptor, stderr: FileDescriptor,
+    mirrored: (MirrorStats) -> Void
+  ) async -> Int32 {
+    guard !command.isEmpty else {
+      say("roost: run needs a command after --", to: stderr)
+      return 64
+    }
+    guard let tree: SourceTree = await SourceTreeLocator.locate(cwd: cwd),
+      let head: String = try? await Git(tree.root).head()
+    else { return await runInPlace(command, cwd: cwd, stdout: stdout, stderr: stderr) }
+
+    let layout: SlotLayout = SlotLayout(cacheRoot: cacheRoot, repoKey: RepoKey.make(mainRoot: tree.mainRoot.string))
+    let status: Int32
+    do {
+      let lease: SlotLease = try await Acquire.lease(
+        layout: layout, config: config, tree: tree, head: head, timeout: timeout,
+        log: { (line: String) in say(line, to: stderr) })
+      status = try await runInSlot(
+        lease, tree: tree, head: head, command: command, stdout: stdout, stderr: stderr, mirrored: mirrored)
+    } catch AcquireError.timedOut {
+      say("roost: timed out waiting for a free slot", to: stderr)
+      return 75
+    } catch let error as RunnerError where error.spawnFailed {
+      say("roost: \(error)", to: stderr)
+      return 127
+    } catch {
+      say("roost: \(error)", to: stderr)
+      return 70
+    }
+    await afterRun(layout, config)
+    return status
+  }
+
+  private static func runInPlace(_ command: [String], cwd: FilePath, stdout: FileDescriptor, stderr: FileDescriptor)
+    async -> Int32
+  {
+    do {
+      let result: ExecutionResult<Void, FileDescriptorOutput, FileDescriptorOutput> = try await Subprocess.run(
+        executable(command[0], cwd: cwd.string), arguments: Arguments(Array(command.dropFirst())),
+        workingDirectory: .init(cwd.string),
+        input: .fileDescriptor(.standardInput, closeAfterSpawningProcess: false),
+        output: .fileDescriptor(.init(rawValue: stdout.rawValue), closeAfterSpawningProcess: false),
+        error: .fileDescriptor(.init(rawValue: stderr.rawValue), closeAfterSpawningProcess: false))
+      return exitStatus(result.terminationStatus)
+    } catch {
+      say("roost: \(error)", to: stderr)
+      return 127
+    }
+  }
+
+  private static func runInSlot(
+    _ lease: borrowing SlotLease, tree: SourceTree, head: String, command: [String], stdout: FileDescriptor,
+    stderr: FileDescriptor, mirrored: (MirrorStats) -> Void
+  ) async throws -> Int32 {
+    let slot: SlotPaths = lease.slot
+    let source: Git = Git(tree.root)
+    try await ensureTree(slot, source: source, head: head)
+    let slotRoot: FilePath = realPath(slot.root).appending("tree")
+    let slotGit: Git = Git(slotRoot)
+    let slotHead: String? = try await slotGit.head()
+    let tracked: Set<String> = Set(try await source.trackedAt(slotHead ?? head))
+    if slotHead != head { try await slotGit.resetMixed(to: head) }
+    mirrored(
+      try Mirror.sync(
+        sourceRoot: tree.root, slotTree: slotRoot, inputs: try await source.inputs(), trackedAtSlotHead: tracked,
+        manifest: slot.manifest))
+
+    guard let runner: ProcessIdentity = ProcessIdentity.of(getpid()) else { throw RunnerError(description: "no self") }
+    var owner: OwnerRecord = OwnerRecord(
+      runner: runner, group: nil, sourceRoot: tree.root.string, command: command, startedAt: Int(time(nil)))
+    try owner.write(to: slot.owner)
+    let saved: [(Int32, sigaction)] = installForwarding()
+    defer { restoreHandlers(saved) }
+    // ponytail: release is synchronous, so a cancelled task still completes it without a cancellation shield.
+    defer {
+      try? LastUse(sourceRoot: tree.root.string, head: head, usedAt: Int(time(nil))).write(to: slot.last)
+      try? Dir.open(slot.root).remove("owner.json")
+    }
+
+    let mapper: PathMapper = PathMapper(
+      sourceRoot: tree.root.string, slotRoot: slotRoot.string, callerCwd: tree.callerCwd.string)
+    let mapped: [String] = mapper.mapArguments(command)
+    let mappedCwd: String = mapper.mapCwd(tree.callerCwd.string)
+    var options: PlatformOptions = PlatformOptions()
+    options.processGroupID = 0
+    options.preSpawnProcessConfigurator = { (attr: inout posix_spawnattr_t?, _: inout posix_spawn_file_actions_t?) in
+      var flags: Int16 = 0
+      posix_spawnattr_getflags(&attr, &flags)
+      posix_spawnattr_setflags(&attr, flags | Int16(POSIX_SPAWN_START_SUSPENDED))
+    }
+    let rewriter: OutputRewriter = OutputRewriter(slotRoot: slotRoot.string, sourceRoot: tree.root.string)
+
+    // Subprocess's `.sequence` output cannot be used: Darwin's waitid reports the START_SUSPENDED child as
+    // exited, so Subprocess cancels its reads before the build writes anything. The pipes are ours instead.
+    let out: Pipe = try Pipe()
+    let err: Pipe = try Pipe()
+    let stop: Pipe = try Pipe()
+    defer {
+      out.closeRead()
+      err.closeRead()
+      stop.closeRead()
+      stop.closeWrite()
+    }
+    var group: ProcessIdentity? = nil
+    var spawned: Bool = false
+    let status: TerminationStatus
+    do {
+      status = try await Subprocess.run(
+        executable(mapped[0], cwd: mappedCwd), arguments: Arguments(Array(mapped.dropFirst())),
+        environment: .inherit.updating(["PWD": mappedCwd]), workingDirectory: .init(mappedCwd),
+        platformOptions: options, input: .fileDescriptor(.standardInput, closeAfterSpawningProcess: false),
+        output: .fileDescriptor(.init(rawValue: out.write), closeAfterSpawningProcess: true),
+        error: .fileDescriptor(.init(rawValue: err.write), closeAfterSpawningProcess: true)
+      ) { (execution: Execution<FileDescriptorInput, FileDescriptorOutput, FileDescriptorOutput>) async throws -> Void in
+        spawned = true
+        let pid: pid_t = execution.processIdentifier.value
+        guard let leader: ProcessIdentity = ProcessIdentity.of(pid) else {
+          throw RunnerError(description: "spawned build vanished")
+        }
+        group = leader
+        owner.group = leader
+        try owner.write(to: slot.owner)
+        #if DEBUG
+          // ponytail: test-only seam so a test can SIGKILL `roost run` while the build is still suspended.
+          if getenv("ROOST_TEST_PAUSE_BEFORE_CONT") != nil { try? await Task.sleep(for: .seconds(60)) }
+        #endif
+        forwardGroup = pid
+        if pendingSignal != 0 { _ = kill(-pid, pendingSignal) }
+        _ = kill(pid, SIGCONT)
+        let sources: [(CInt, FileDescriptor)] = [(out.read, stdout), (err.read, stderr)]
+        let stopRead: CInt = stop.read
+        async let pumped: Void = withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+          DispatchQueue.global().async {
+            pump(sources, rewriter: rewriter, stop: stopRead)
+            done.resume()
+          }
+        }
+        // ponytail: 50 ms poll on the leader; a kqueue NOTE_EXIT wait if the latency ever matters.
+        while leader.isAlive { try? await Task.sleep(for: .milliseconds(50)) }
+        Busy.terminate(leader)
+        // The pgid may be reused once the leader is reaped; stop forwarding to it first.
+        forwardGroup = 0
+        _ = Darwin.write(stop.write, "x", 1)
+        await pumped
+      }.terminationStatus
+    } catch {
+      drain(group)
+      if !spawned { throw RunnerError(description: "\(error)", spawnFailed: true) }
+      throw error
+    }
+    drain(group)
+    return exitStatus(status)
+  }
+
+  /// Creates `<slot>/tree` as a worktree at `head`, replacing whatever is there if it is not a worktree of this repo.
+  /// A `tree` that is not a real directory (a symlink) is removed, never followed.
+  private static func ensureTree(_ slot: SlotPaths, source: Git, head: String) async throws {
+    let root: Dir = try Dir.open(slot.root)
+    switch try root.entry("tree") {
+    case .directory?:
+      let mainCommon: FilePath = realPath(try await source.commonDir())
+      if let common: FilePath = try? await Git(slot.tree).commonDir(), realPath(common) == mainCommon { return }
+      try root.removeTree("tree")
+    case nil:
+      break
+    default:
+      try root.removeTree("tree")
+    }
+    try await source.addWorktree(at: slot.tree, commit: head)
+  }
+
+  private static func drain(_ group: ProcessIdentity?) {
+    if let group { Busy.terminate(group) }
+    forwardGroup = 0
+  }
+
+  /// Copies each source to its destination through its own rewriter until every source reaches EOF, or, once
+  /// `stop` is readable, until nothing more is buffered: a process that left the group may hold a pipe open.
+  /// After `stop`, each source gets at most one more read (up to a pipe's capacity), so a writer that left the
+  /// group cannot keep `roost run` alive.
+  private static func pump(_ sources: [(CInt, FileDescriptor)], rewriter: OutputRewriter, stop: CInt) {
+    var rewriters: [OutputRewriter] = [OutputRewriter](repeating: rewriter, count: sources.count)
+    var open: [Bool] = [Bool](repeating: true, count: sources.count)
+    var stopping: Bool = false
+    var buffer: [UInt8] = [UInt8](repeating: 0, count: 64 * 1024)
+    while open.contains(true) {
+      var fds: [pollfd] = sources.indices.map { (i: Int) -> pollfd in
+        pollfd(fd: open[i] ? sources[i].0 : -1, events: Int16(POLLIN), revents: 0)
+      }
+      fds.append(pollfd(fd: stopping ? -1 : stop, events: Int16(POLLIN), revents: 0))
+      let ready: Int32 = poll(&fds, nfds_t(fds.count), stopping ? 0 : -1)
+      if ready < 0 && errno == EINTR { continue }
+      if ready <= 0 { break }
+      if fds[sources.count].revents != 0 { stopping = true }
+      for i in sources.indices where open[i] && fds[i].revents != 0 {
+        let n: Int = Darwin.read(sources[i].0, &buffer, buffer.count)
+        if n < 0 && errno == EINTR { continue }
+        if n <= 0 {
+          open[i] = false
+          continue
+        }
+        _ = try? sources[i].1.writeAll(rewriters[i].feed(buffer[..<n]))
+        if stopping { open[i] = false }
+      }
+    }
+    for i in sources.indices { _ = try? sources[i].1.writeAll(rewriters[i].finish()) }
+  }
+
+  private static func executable(_ name: String, cwd: String) -> Executable {
+    if name.hasPrefix("/") { return .path(.init(name)) }
+    if name.contains("/") { return .path(.init(cwd + "/" + name)) }
+    return .name(name)
+  }
+
+  private static func exitStatus(_ status: TerminationStatus) -> Int32 {
+    switch status {
+    case .exited(let code): return code
+    case .signaled(let signal): return 128 + signal
+    }
+  }
+
+  private static func say(_ line: String, to fd: FileDescriptor) {
+    _ = try? fd.writeAll((line + "\n").utf8)
+  }
+}
+
+/// Returns the replaced actions. A signal already ignored (`nohup`) stays ignored.
+private func installForwarding() -> [(Int32, sigaction)] {
+  // Touching both globals here initializes them before any handler can run.
+  forwardGroup = 0
+  pendingSignal = 0
+  var saved: [(Int32, sigaction)] = []
+  for sig in forwardedSignals {
+    var old: sigaction = sigaction()
+    guard sigaction(sig, nil, &old) == 0, !isIgnored(old) else { continue }
+    var action: sigaction = sigaction()
+    action.__sigaction_u.__sa_handler = { (sig: Int32) in
+      // kill may set errno under the interrupted code's errno check.
+      let savedErrno: Int32 = errno
+      let pgid: Int32 = forwardGroup
+      if pgid > 0 {
+        _ = kill(-pgid, sig)
+      } else {
+        pendingSignal = sig
+      }
+      errno = savedErrno
+    }
+    sigemptyset(&action.sa_mask)
+    action.sa_flags = SA_RESTART
+    if sigaction(sig, &action, &old) == 0 { saved.append((sig, old)) }
+  }
+  return saved
+}
+
+private func isIgnored(_ action: sigaction) -> Bool {
+  guard let handler: @convention(c) (Int32) -> Void = action.__sigaction_u.__sa_handler else { return false }
+  return unsafeBitCast(handler, to: Int.self) == unsafeBitCast(SIG_IGN, to: Int.self)
+}
+
+private func restoreHandlers(_ saved: [(Int32, sigaction)]) {
+  for (sig, action) in saved {
+    var old: sigaction = action
+    sigaction(sig, &old, nil)
+  }
+}
+
+/// A close-on-exec pipe whose ends are closed explicitly.
+private struct Pipe {
+  let read: CInt
+  let write: CInt
+
+  init() throws(Errno) {
+    var fds: [CInt] = [-1, -1]
+    if pipe(&fds) != 0 { throw Errno(rawValue: errno) }
+    for fd in fds { _ = fcntl(fd, F_SETFD, FD_CLOEXEC) }
+    read = fds[0]
+    write = fds[1]
+  }
+
+  func closeRead() { _ = Darwin.close(read) }
+  func closeWrite() { _ = Darwin.close(write) }
+}

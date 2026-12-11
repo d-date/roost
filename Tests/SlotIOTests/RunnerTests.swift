@@ -1,0 +1,227 @@
+import Darwin
+import SlotCore
+import SystemPackage
+import Testing
+@testable import SlotIO
+
+private struct Captured {
+  let status: Int32
+  let out: String
+  let err: String
+}
+
+private final class StatsLog: @unchecked Sendable {
+  var items: [MirrorStats] = []
+}
+
+private func readAll(_ fd: FileDescriptor) throws -> String {
+  var bytes: [UInt8] = []
+  var chunk: [UInt8] = [UInt8](repeating: 0, count: 4096)
+  while true {
+    let n: Int = try chunk.withUnsafeMutableBytes { (b: UnsafeMutableRawBufferPointer) throws -> Int in try fd.read(into: b) }
+    if n == 0 { return String(decoding: bytes, as: UTF8.self) }
+    bytes += chunk[..<n]
+  }
+}
+
+/// Runs `command` from `cwd` with stdout and stderr captured through pipes (outputs here are small).
+private func run(
+  _ command: [String], cwd: FilePath, cache: TempDir, stats: StatsLog = StatsLog()
+) async throws -> Captured {
+  let out: (readEnd: FileDescriptor, writeEnd: FileDescriptor) = try FileDescriptor.pipe()
+  let err: (readEnd: FileDescriptor, writeEnd: FileDescriptor) = try FileDescriptor.pipe()
+  let status: Int32 = await Runner.run(
+    command: command, cwd: cwd, config: Config.defaults, cacheRoot: cache.path, timeout: .seconds(10),
+    afterRun: { (_: SlotLayout, _: Config) in }, stdout: out.writeEnd, stderr: err.writeEnd,
+    mirrored: { (s: MirrorStats) in stats.items.append(s) })
+  try out.writeEnd.close()
+  try err.writeEnd.close()
+  defer {
+    try? out.readEnd.close()
+    try? err.readEnd.close()
+  }
+  return Captured(status: status, out: try readAll(out.readEnd), err: try readAll(err.readEnd))
+}
+
+private func slot0(_ repo: TempRepo, _ cache: TempDir) -> SlotPaths {
+  SlotLayout(cacheRoot: cache.path, repoKey: RepoKey.make(mainRoot: repo.root.string)).slot(0)
+}
+
+@Suite(.serialized) struct RunnerTests {
+  @Test func runsInSlotAndRewritesOutput() async throws {
+    let repo: TempRepo = try await TempRepo()
+    let wt: FilePath = try await repo.addWorktree(name: "agent-1")
+    let cache: TempDir = try TempDir()
+    let r: Captured = try await run(["/bin/sh", "-c", "pwd; echo $PWD/x.swift:1: error >&2"], cwd: wt, cache: cache)
+    #expect(r.status == 0)
+    #expect(r.out == wt.string + "\n")
+    #expect(r.err == wt.string + "/x.swift:1: error\n")
+    let slot: SlotPaths = slot0(repo, cache)
+    #expect(try OwnerRecord.read(from: slot.owner) == nil)
+    #expect(try LastUse.read(from: slot.last)?.sourceRoot == wt.string)
+  }
+
+  @Test func exitStatusAndSignalPassThrough() async throws {
+    let repo: TempRepo = try await TempRepo()
+    let wt: FilePath = try await repo.addWorktree(name: "agent-1")
+    let cache: TempDir = try TempDir()
+    #expect(try await run(["/bin/sh", "-c", "exit 7"], cwd: wt, cache: cache).status == 7)
+    #expect(try await run(["/bin/sh", "-c", "kill -TERM $$"], cwd: wt, cache: cache).status == 143)
+  }
+
+  @Test func emptyCommandIsUsageError() async throws {
+    let cache: TempDir = try TempDir()
+    let r: Captured = try await run([], cwd: cache.path, cache: cache)
+    #expect(r.status == 64)
+    #expect(!r.err.isEmpty)
+  }
+
+  @Test func outsideSourceTreeRunsInPlace() async throws {
+    let repo: TempRepo = try await TempRepo()
+    let cache: TempDir = try TempDir()
+    let r: Captured = try await run(["/bin/sh", "-c", "pwd"], cwd: repo.root, cache: cache)
+    #expect(r.status == 0)
+    #expect(r.out == repo.root.string + "\n")
+    #expect(try cache.list().isEmpty)
+  }
+
+  @Test func unbornHeadRunsInPlace() async throws {
+    let repo: TempRepo = try await TempRepo()
+    let wt: FilePath = try await repo.addOrphanWorktree(name: "unborn")
+    let cache: TempDir = try TempDir()
+    let r: Captured = try await run(["/bin/sh", "-c", "pwd"], cwd: wt, cache: cache)
+    #expect(r.status == 0)
+    #expect(r.out == wt.string + "\n")
+    #expect(try cache.list().isEmpty)
+  }
+
+  @Test func lingeringGroupMemberIsKilledBeforeRelease() async throws {
+    let repo: TempRepo = try await TempRepo()
+    let wt: FilePath = try await repo.addWorktree(name: "agent-1")
+    let cache: TempDir = try TempDir()
+    let start: ContinuousClock.Instant = ContinuousClock.now
+    let r: Captured = try await run(["/bin/sh", "-c", "(sleep 30 &) ; exit 0"], cwd: wt, cache: cache)
+    #expect(r.status == 0)
+    #expect(ContinuousClock.now - start < .seconds(20))
+    #expect(ProcessProbe.pids(withCwdUnder: realPath(slot0(repo, cache).tree).string).isEmpty)
+  }
+
+  @Test func secondRunAfterUnchangedTreeWritesNothing() async throws {
+    let repo: TempRepo = try await TempRepo()
+    let wt: FilePath = try await repo.addWorktree(name: "agent-1")
+    let fd: FileDescriptor = try FileDescriptor.open(
+      wt.appending("a.swift"), .writeOnly, options: [.create], permissions: [.ownerReadWrite])
+    try fd.closeAfter { _ = try fd.writeAll("let a = 1\n".utf8) }
+    let cache: TempDir = try TempDir()
+    let stats: StatsLog = StatsLog()
+    #expect(try await run(["/usr/bin/true"], cwd: wt, cache: cache, stats: stats).status == 0)
+    #expect(try await run(["/usr/bin/true"], cwd: wt, cache: cache, stats: stats).status == 0)
+    #expect(stats.items.count == 2)
+    #expect(stats.items.first?.written == 1)
+    #expect(stats.items.last?.written == 0)
+    #expect(stats.items.last?.unchanged == 1)
+  }
+
+  @Test func invalidSlotTreeIsRecreated() async throws {
+    let repo: TempRepo = try await TempRepo()
+    let wt: FilePath = try await repo.addWorktree(name: "agent-1")
+    let cache: TempDir = try TempDir()
+    let slot: SlotPaths = slot0(repo, cache)
+    try SlotLayout(cacheRoot: cache.path, repoKey: RepoKey.make(mainRoot: repo.root.string)).create(0)
+    _ = try Dir.open(slot.root).descend(FilePath("tree/junk"), create: true)
+    let r: Captured = try await run(["/bin/sh", "-c", "git rev-parse --show-toplevel"], cwd: wt, cache: cache)
+    #expect(r.status == 0)
+    #expect(r.out == wt.string + "\n")
+    #expect(try Dir.open(realPath(slot.tree)).entry("junk") == nil)
+  }
+
+  @Test func symlinkedSlotTreeIsReplacedNotFollowed() async throws {
+    let repo: TempRepo = try await TempRepo()
+    let wt: FilePath = try await repo.addWorktree(name: "agent-1")
+    try await repo.git.run(["-C", wt.string, "commit", "-q", "--allow-empty", "-m", "agent"])
+    let mainHead: String = try await repo.git.run(["rev-parse", "HEAD"])
+    let mainIndex: String = try await repo.git.run(["ls-files", "--stage"])
+    let cache: TempDir = try TempDir()
+    let slot: SlotPaths = slot0(repo, cache)
+    try SlotLayout(cacheRoot: cache.path, repoKey: RepoKey.make(mainRoot: repo.root.string)).create(0)
+    try Dir.open(slot.root).replaceSymlink("tree", target: repo.root.string)
+    #expect(try await run(["/usr/bin/true"], cwd: wt, cache: cache).status == 0)
+    #expect(try await repo.git.run(["rev-parse", "HEAD"]) == mainHead)
+    #expect(try await repo.git.run(["ls-files", "--stage"]) == mainIndex)
+    #expect(try Dir.open(slot.root).entry("tree") == .directory)
+  }
+
+  @Test func untrackedNestedRepositoryIsSkipped() async throws {
+    let repo: TempRepo = try await TempRepo()
+    let wt: FilePath = try await repo.addWorktree(name: "agent-1")
+    try await repo.git.run(["init", "-q", wt.appending("nested").string])
+    let listed: String = try await repo.git.run(["-C", wt.string, "ls-files", "--cached", "--others", "--exclude-standard"])
+    #expect(listed == "nested/\n")
+    let cache: TempDir = try TempDir()
+    #expect(try await run(["/usr/bin/true"], cwd: wt, cache: cache).status == 0)
+  }
+
+  @Test func commandNotFoundInSlotExits127() async throws {
+    let repo: TempRepo = try await TempRepo()
+    let wt: FilePath = try await repo.addWorktree(name: "agent-1")
+    let cache: TempDir = try TempDir()
+    #expect(try await run(["/nonexistent"], cwd: wt, cache: cache).status == 127)
+  }
+
+  @Test(.timeLimit(.minutes(1))) func escapedWriterDoesNotHoldRunOpen() async throws {
+    let repo: TempRepo = try await TempRepo()
+    let wt: FilePath = try await repo.addWorktree(name: "agent-1")
+    let cache: TempDir = try TempDir()
+    let devNull: FileDescriptor = try FileDescriptor.open("/dev/null", .writeOnly)
+    defer { try? devNull.close() }
+    // A daemon that leaves the build's group and writes to the inherited stdout for 20 s.
+    let daemon: String = "exit 0 if fork; setpgrp(0, 0); my $t = time + 20; print \"x\" x 4096 while time < $t"
+    let start: ContinuousClock.Instant = ContinuousClock.now
+    let status: Int32 = await Runner.run(
+      command: ["/usr/bin/perl", "-e", daemon], cwd: wt, config: Config.defaults, cacheRoot: cache.path,
+      timeout: .seconds(10), afterRun: { (_: SlotLayout, _: Config) in }, stdout: devNull, stderr: devNull,
+      mirrored: { (_: MirrorStats) in })
+    #expect(status == 0)
+    #expect(ContinuousClock.now - start < .seconds(10))
+  }
+
+  @Test func nonRepositoryCwdRunsInPlace() async throws {
+    let dir: TempDir = try TempDir()
+    let cwd: FilePath = realPath(dir.path)
+    let cache: TempDir = try TempDir()
+    let r: Captured = try await run(["/bin/sh", "-c", "pwd"], cwd: cwd, cache: cache)
+    #expect(r.status == 0)
+    #expect(r.out == cwd.string + "\n")
+    #expect(try cache.list().isEmpty)
+  }
+
+  @Test func newCommitIsResetIntoSlotWithoutTouchingUnchangedFiles() async throws {
+    let repo: TempRepo = try await TempRepo()
+    let wt: FilePath = try await repo.addWorktree(name: "agent-1")
+    for (name, text) in [("a.swift", "let a = 1\n"), ("b.swift", "let b = 1\n")] {
+      let fd: FileDescriptor = try FileDescriptor.open(
+        wt.appending(name), .writeOnly, options: [.create, .truncate], permissions: [.ownerReadWrite])
+      try fd.closeAfter { _ = try fd.writeAll(text.utf8) }
+    }
+    try await repo.git.run(["-C", wt.string, "add", "."])
+    try await repo.git.run(["-C", wt.string, "commit", "-q", "-m", "one"])
+    let cache: TempDir = try TempDir()
+    #expect(try await run(["/usr/bin/true"], cwd: wt, cache: cache).status == 0)
+    let tree: FilePath = realPath(slot0(repo, cache).tree)
+    var before: stat = stat()
+    #expect(lstat(tree.appending("a.swift").string, &before) == 0)
+
+    let fd: FileDescriptor = try FileDescriptor.open(wt.appending("b.swift"), .writeOnly, options: [.truncate])
+    try fd.closeAfter { _ = try fd.writeAll("let b = 2\n".utf8) }
+    try await repo.git.run(["-C", wt.string, "commit", "-q", "-am", "two"])
+    #expect(try await run(["/usr/bin/true"], cwd: wt, cache: cache).status == 0)
+
+    let head: String = try await repo.git.run(["-C", wt.string, "rev-parse", "HEAD"])
+    #expect(try await repo.git.run(["-C", tree.string, "rev-parse", "HEAD"]) == head)
+    var after: stat = stat()
+    #expect(lstat(tree.appending("a.swift").string, &after) == 0)
+    #expect(after.st_ino == before.st_ino)
+    #expect(after.st_mtimespec.tv_sec == before.st_mtimespec.tv_sec)
+    #expect(after.st_mtimespec.tv_nsec == before.st_mtimespec.tv_nsec)
+  }
+}

@@ -82,7 +82,7 @@ A path listed by `--cached` that does not exist in the source (deleted but not y
 
 For each present path, compare the source and slot entries by type (regular file / symlink), then:
 
-- Regular file: if the slot entry is missing, a different type, a different size, or different bytes → write the source bytes to a temp file in the same slot directory and `rename` it over the slot path. The new file keeps its fresh mtime (the time of the write). Copying the source mtime is wrong: a source file edited before the slot's last build would look older than the build outputs and be skipped.
+- Regular file: if the slot entry is missing, a different type, a different size, or different bytes → write the source bytes to a temp file in the same slot directory and `rename` it over the slot path. The temp name is `.<name>.slot-tmp-<random hex>`, created exclusively (`O_CREAT | O_EXCL`, or `symlinkat` for symlinks) and retried with a new suffix on `EEXIST`, so an existing entry, which may be a mirrored input, is never reused or removed. A temp file left by a crash stays in the slot as an untracked hidden file. The new file keeps its fresh mtime (the time of the write). Copying the source mtime is wrong: a source file edited before the slot's last build would look older than the build outputs and be skipped.
 - Regular file with identical bytes → leave it untouched, so its inode and mtime stay and the build sees it as unchanged. If only the executable bit differs, `chmod` it (mtime is unaffected, ctime changes).
 - Symlink: compare link targets; replace the link when they differ.
 

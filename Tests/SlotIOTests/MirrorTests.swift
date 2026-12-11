@@ -191,3 +191,19 @@ extension String {
   _ = try f.sync([])
   #expect(try read(outside, "f") == "outside")
 }
+
+@Test func inputNamedLikeATempFileSurvivesReplacingItsNeighbour() throws {
+  let f: Fixture = Fixture()
+  try put(f.source, ".a.slot-tmp", "input")
+  try put(f.source, "a", "one")
+  _ = try f.sync([".a.slot-tmp", "a"])
+  try put(f.source, "a", "two")
+  _ = try f.sync([".a.slot-tmp", "a"])
+  #expect(try read(f.slot, ".a.slot-tmp") == "input")
+  #expect(try read(f.slot, "a") == "two")
+  try Dir.open(f.slot.path).replaceSymlink("l", target: "x")
+  _ = try f.slot.file(".l.slot-tmp", "also input")
+  try Dir.open(f.slot.path).replaceSymlink("l", target: "y")
+  #expect(try read(f.slot, ".l.slot-tmp") == "also input")
+  #expect(try f.slot.list().sorted() == [".a.slot-tmp", ".l.slot-tmp", "a", "l"])
+}

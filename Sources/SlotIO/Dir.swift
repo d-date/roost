@@ -83,9 +83,11 @@ struct Dir: ~Copyable {
 
   /// Atomically replaces `name` with a copy of `source` (read from offset 0).
   func replaceFile(_ name: String, from source: borrowing FileDescriptor, executable: Bool) throws(Errno) {
-    let tmp: String = try prepareReplace(name)
-    let out: CInt = try check(
-      openat(fd.rawValue, tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, executable ? 0o755 : 0o644))
+    try clearDirectory(name)
+    var tmp: String = ""
+    let out: CInt = try createUnique(name, as: &tmp) { (t: String) -> CInt in
+      openat(fd.rawValue, t, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, executable ? 0o755 : 0o644)
+    }
     do {
       defer { _ = Darwin.close(out) }
       // The umask may have narrowed the creation mode.
@@ -124,8 +126,9 @@ struct Dir: ~Copyable {
   }
 
   func replaceSymlink(_ name: String, target: String) throws(Errno) {
-    let tmp: String = try prepareReplace(name)
-    try check(symlinkat(target, fd.rawValue, tmp))
+    try clearDirectory(name)
+    var tmp: String = ""
+    _ = try createUnique(name, as: &tmp) { (t: String) -> CInt in symlinkat(target, fd.rawValue, t) }
     do {
       try check(renameat(fd.rawValue, tmp, fd.rawValue, name))
     } catch {
@@ -189,13 +192,21 @@ struct Dir: ~Copyable {
     return result
   }
 
-  /// Clears whatever occupies `name` if it is a directory, and any stale temp
-  /// file a crash left behind; returns the temp name to write before renaming.
-  private func prepareReplace(_ name: String) throws(Errno) -> String {
-    let tmp: String = ".\(name).slot-tmp"
+  /// Removes `name` if it is a directory, so a rename can replace it.
+  private func clearDirectory(_ name: String) throws(Errno) {
     if try entry(name) == .directory { try removeTree(name) }
-    if try entry(tmp) != nil { try removeTree(tmp) }
-    return tmp
+  }
+
+  /// Runs `create` (an exclusive create) on a fresh random temp name next to `name` until it does not fail
+  /// with EEXIST, so an existing entry is never reused or removed. Sets `tmp` to the name created.
+  private func createUnique(_ name: String, as tmp: inout String, _ create: (String) -> CInt) throws(Errno) -> CInt {
+    try validate(name)
+    while true {
+      tmp = ".\(name).slot-tmp-\(String(UInt64.random(in: 0...UInt64.max), radix: 16))"
+      let result: CInt = create(tmp)
+      if result >= 0 { return result }
+      if errno != EEXIST { throw Errno(rawValue: errno) }
+    }
   }
 
   private func copy(from source: CInt, to out: CInt) throws(Errno) {

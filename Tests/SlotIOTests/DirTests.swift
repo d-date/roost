@@ -29,11 +29,11 @@ import Testing
   let root = try Dir.open(t.path)
   let g = try root.descend("g/h", create: true)
   let src = try t.file("src.txt", "abc")
-  _ = try t.file(".g.slot-tmp", "stale")  // left by a crash
+  _ = try t.file(".g.slot-tmp", "input")  // the old fixed temp name, here a legitimate entry
   try g.replaceFile("inner.txt", from: src, executable: false)
   try root.replaceFile("g", from: src, executable: true)
   #expect(try root.entry("g") == .file(size: 3, executable: true))
-  #expect(try root.names().sorted() == ["g", "src.txt"])
+  #expect(try root.names().sorted() == [".g.slot-tmp", "g", "src.txt"])
   try root.setExecutable("g", false)
   #expect(try root.entry("g") == .file(size: 3, executable: false))
 }

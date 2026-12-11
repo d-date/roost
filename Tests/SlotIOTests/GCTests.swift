@@ -174,6 +174,7 @@ private func idleSlot(_ layout: SlotLayout) throws {
   #expect(try f.derived.list() == ["App-sibling"])
   #expect(try !f.exists(0))
   #expect(!(try await repo.git.run(["worktree", "list", "--porcelain"])).contains(tree))
+  #expect((try? Dir.open(repo.root.appending(".git/worktrees")).names()) ?? [] == [])
 }
 
 @Test func dryRunRemovesNothing() async throws {

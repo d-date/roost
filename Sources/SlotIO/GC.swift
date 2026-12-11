@@ -115,16 +115,11 @@ public enum GC {
   ) async throws {
     let paths: SlotPaths = lease.slot
     if try Dir.open(paths.root).entry("tree") == .directory {
-      let tree: FilePath = realPath(paths.root).appending("tree")
-      let common: FilePath? = try? await Git(tree).commonDir()
-      var removed: Bool = false
-      if let common {
-        removed = (try? await Git(common).run(["worktree", "remove", "--force", tree.string])) != nil
-      }
-      if !removed {
-        try Dir.open(paths.root).removeTree("tree")
-        if let common { _ = try? await Git(common).run(["worktree", "prune"]) }
-      }
+      // Deleted in-process under the lease: a `git worktree remove` subprocess would keep deleting files after a
+      // SIGKILLed gc released the lease. `prune` then drops only the registration, which is safe to interrupt.
+      let common: FilePath? = try? await Git(realPath(paths.root).appending("tree")).commonDir()
+      try Dir.open(paths.root).removeTree("tree")
+      if let common { _ = try? await Git(common).run(["worktree", "prune"]) }
     }
     for folder in folders {
       try Dir.open(folder.removingLastComponent()).removeTree(folder.lastComponent!.string)

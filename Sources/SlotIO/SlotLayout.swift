@@ -9,6 +9,13 @@ public struct SlotPaths: Sendable {
   public let owner: FilePath
   public let last: FilePath
   public let manifest: FilePath
+
+  /// Opens `root` from the cache root down without following any symlink at or below the cache root.
+  func openRoot() throws(Errno) -> Dir {
+    let repo: FilePath = root.removingLastComponent()
+    return try Dir.open(repo.removingLastComponent()).descend(
+      FilePath(root: nil, [repo.lastComponent!, root.lastComponent!]), create: false)
+  }
 }
 
 /// `<cacheRoot>/<repoKey>/slot-<k>/`.
@@ -33,19 +40,24 @@ public struct SlotLayout: Sendable {
       owner: root.appending("owner.json"), last: root.appending("last.json"), manifest: root.appending("manifest"))
   }
 
-  /// Indices of slot directories present on disk, ascending.
+  /// Indices of slot directories present on disk, ascending. A cache root or repo directory that is a symlink
+  /// throws instead of being followed, as in `create`.
   public func existingSlots() throws -> [Int] {
-    let names: [String]
-    do {
-      names = try Dir.open(repoRoot).names()
-    } catch .noSuchFileOrDirectory {
-      return []
-    }
-    let dir: Dir = try Dir.open(repoRoot)
+    guard let dir: Dir = try openRepoRoot() else { return [] }
+    let names: [String] = try dir.names()
     return try names.compactMap { (name: String) -> Int? in
       guard name.hasPrefix("slot-"), let k: Int = Int(name.dropFirst(5)), k >= 0, "slot-\(k)" == name else { return nil }
       return try dir.entry(name) == .directory ? k : nil
     }.sorted()
+  }
+
+  /// Nil when the cache root or the repo directory does not exist.
+  private func openRepoRoot() throws(Errno) -> Dir? {
+    do {
+      return try Dir.open(cacheRoot).descend(FilePath(repoKey), create: false)
+    } catch .noSuchFileOrDirectory {
+      return nil
+    }
   }
 
   /// Creates the slot directory (and the cache and repo directories above it) with mode 0700.

@@ -13,7 +13,7 @@ struct SlotLease: ~Copyable {
   init?(tryLocking slot: SlotPaths, afterOpen: () -> Void = {}) throws(Errno) {
     let root: Dir
     do {
-      root = try Dir.open(slot.root)
+      root = try slot.openRoot()
     } catch .noSuchFileOrDirectory {
       return nil
     }

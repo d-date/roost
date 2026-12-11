@@ -239,3 +239,28 @@ private final class Failures: @unchecked Sendable {
   #expect(actions.map { (a: GCAction) -> Int in a.slot } == [0])
   #expect(try f.derived.list().sorted() == ["Other-dot", "Other-dotdot"])
 }
+
+@Test func symlinkedCacheRootIsRefusedNotFollowed() async throws {
+  let outside: Fixture = Fixture()
+  try outside.slot(0, daysAgo: 30)
+  let dir: TempDir = try TempDir()
+  try dir.symlink("cache", to: outside.layout.cacheRoot.string)
+  let layout: SlotLayout = SlotLayout(cacheRoot: realPath(dir.path).appending("cache"), repoKey: "repo-abc123")
+  #expect(throws: Errno.notDirectory) { _ = try layout.existingSlots() }
+  #expect(throws: Errno.notDirectory) { _ = try SlotLease(tryLocking: layout.slot(0)) }
+  await #expect(throws: Errno.notDirectory) {
+    _ = try await GC.collect(
+      layout: layout, config: outside.config(slots: 1), now: now, dryRun: false, derivedDataRoot: outside.derivedRoot)
+  }
+  #expect(try outside.exists(0))
+}
+
+@Test func symlinkedRepoDirectoryIsRefusedNotFollowed() throws {
+  let outside: Fixture = Fixture()
+  try outside.slot(0, daysAgo: 30)
+  let cache: TempDir = try TempDir()
+  try cache.symlink("repo-abc123", to: outside.layout.repoRoot.string)
+  let layout: SlotLayout = SlotLayout(cacheRoot: realPath(cache.path), repoKey: "repo-abc123")
+  #expect(throws: Errno.notDirectory) { _ = try layout.existingSlots() }
+  #expect(throws: Errno.notDirectory) { _ = try SlotLease(tryLocking: layout.slot(0)) }
+}

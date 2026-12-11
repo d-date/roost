@@ -56,6 +56,7 @@ enum Busy {
     // A clean release deletes owner.json, so absent means no build was left behind.
     // ponytail: an unreadable owner.json is treated as absent; writes are atomic, so only a foreign edit gets here.
     guard let record: OwnerRecord = (try? OwnerRecord.read(from: slot.owner)) ?? nil else { return .free }
+    if record.escaped { return scanCwd(slot, record: record, killStopped: false) }
     if let group: ProcessIdentity = record.group {
       guard groupIsAlive(group) else { return .free }
       if !record.runner.isAlive && group.isStopped {
@@ -66,7 +67,7 @@ enum Busy {
       return .busy(record)
     }
     if record.runner.isAlive { return .busy(record) }
-    return scanCwd(slot, record: record)
+    return scanCwd(slot, record: record, killStopped: true)
   }
 
   /// A group is alive while the leader passes the identity check or, after the leader exited, while any
@@ -88,6 +89,13 @@ enum Busy {
   }
 
   /// SIGTERM (and SIGCONT) to what is left of the group, SIGKILL after 5 s, then waits until it is empty.
+  /// Live processes other than this one whose cwd is under `tree` (resolved).
+  static func processes(under tree: FilePath) -> [pid_t] {
+    ProcessProbe.pids(withCwdUnder: tree.string).filter { (pid: pid_t) -> Bool in
+      pid != getpid() && ProcessIdentity.of(pid)?.isAlive == true
+    }
+  }
+
   static func terminate(_ group: ProcessIdentity) {
     guard groupIsAlive(group) else { return }
     _ = kill(-group.pid, SIGTERM)
@@ -101,14 +109,15 @@ enum Busy {
   }
 
   /// Covers `roost run` dying before it recorded its child: stopped processes under the tree never ran
-  /// and are killed; any running one keeps the slot busy.
+  /// and are killed; any running one keeps the slot busy. With `killStopped` false (processes that escaped
+  /// a finished build), every live one keeps the slot busy and none is signalled.
   /// A `tree` that is not a real directory holds no build, and following a symlink would scan elsewhere.
-  private static func scanCwd(_ slot: SlotPaths, record: OwnerRecord?) -> BusyState {
+  private static func scanCwd(_ slot: SlotPaths, record: OwnerRecord?, killStopped: Bool) -> BusyState {
     guard (try? Dir.open(slot.root).entry("tree")) == .directory else { return .free }
     var busy: Bool = false
     for pid in ProcessProbe.pids(withCwdUnder: realPath(slot.root).appending("tree").string) {
       guard let id: ProcessIdentity = ProcessIdentity.of(pid), id.isAlive else { continue }
-      if id.isStopped {
+      if killStopped && id.isStopped {
         _ = kill(pid, SIGKILL)
       } else {
         busy = true

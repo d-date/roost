@@ -47,6 +47,12 @@ private func slot0(_ repo: TempRepo, _ cache: TempDir) -> SlotPaths {
   SlotLayout(cacheRoot: cache.path, repoKey: RepoKey.make(mainRoot: repo.root.string)).slot(0)
 }
 
+/// `Busy.check` while holding the slot's lock; nil when the lock is held elsewhere.
+private func leasedCheck(_ slot: SlotPaths) throws -> BusyState? {
+  guard let lease: SlotLease = try SlotLease(tryLocking: slot) else { return nil }
+  return Busy.check(lease.slot)
+}
+
 @Suite(.serialized) struct RunnerTests {
   @Test func runsInSlotAndRewritesOutput() async throws {
     let repo: TempRepo = try await TempRepo()
@@ -242,6 +248,27 @@ private func slot0(_ repo: TempRepo, _ cache: TempDir) -> SlotPaths {
     #expect(second.err.contains("already"))
     #expect(try await first.status == 0)
     #expect(try await run(["/usr/bin/true"], cwd: other, cache: otherCache).status == 0)
+  }
+
+  /// A descendant that left the build's group with `setsid` and still has its cwd in the slot keeps it busy.
+  @Test func escapedProcessInSlotKeepsItBusyAfterRelease() async throws {
+    let repo: TempRepo = try await TempRepo()
+    let wt: FilePath = try await repo.addWorktree(name: "agent-1")
+    let cache: TempDir = try TempDir()
+    let escape: String =
+      "use POSIX; if (fork) { sleep 1; exit 0 } POSIX::setsid(); open STDOUT, '>/dev/null'; open STDERR, '>/dev/null'; sleep 30"
+    #expect(try await run(["/usr/bin/perl", "-e", escape], cwd: wt, cache: cache).status == 0)
+    let slot: SlotPaths = slot0(repo, cache)
+    let escaped: [pid_t] = ProcessProbe.pids(withCwdUnder: realPath(slot.tree).string)
+    #expect(escaped.count == 1)
+    defer { for pid in escaped { kill(pid, SIGKILL) } }
+    #expect(try OwnerRecord.read(from: slot.owner) != nil)
+    #expect(try leasedCheck(slot) != .free)
+    for pid in escaped { kill(pid, SIGKILL) }
+    for _ in 0..<100 where !ProcessProbe.pids(withCwdUnder: realPath(slot.tree).string).isEmpty {
+      try await Task.sleep(for: .milliseconds(50))
+    }
+    #expect(try leasedCheck(slot) == .free)
   }
 
   @Test func untrackedNestedRepositoryIsSkipped() async throws {

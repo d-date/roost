@@ -123,7 +123,13 @@ public enum Runner {
     // ponytail: release is synchronous, so a cancelled task still completes it without a cancellation shield.
     defer {
       try? LastUse(sourceRoot: tree.root.string, head: head, usedAt: Int(time(nil))).write(to: slot.last)
-      try? Dir.open(slot.root).remove("owner.json")
+      // The group is drained by now; a process that left it (setsid) and still works in the slot keeps it busy.
+      if Busy.processes(under: slotRoot).isEmpty {
+        try? Dir.open(slot.root).remove("owner.json")
+      } else {
+        owner.escaped = true
+        try? owner.write(to: slot.owner)
+      }
     }
 
     let mapper: PathMapper = PathMapper(

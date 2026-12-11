@@ -74,6 +74,7 @@ Per-repo override: `<repo>/.roost.json`
 - **Artifact paths**: `.xcresult` bundles, dSYMs, and crash logs record slot paths, not worktree paths. When Xcode or a crash reporter navigates to source from one of these artifacts, it shows the slot copy.
 - **Absolute-path project references**: a project that references its own checkout by absolute path builds against the worktree for those references and is not supported.
 - **Custom DerivedData location**: only folders under `~/Library/Developer/Xcode/DerivedData` (not a symlink) count toward `maxTotalGiB` and are removed with a slot. A custom or symlinked DerivedData location is neither counted nor collected.
+- **Escaped build processes**: a process that leaves the build's process group (`setsid`) keeps its slot busy only while its current directory is inside the slot. One that also changed its directory elsewhere is not detected, and the slot can be reused while it still runs.
 - **Builds that bypass the hook**: `make` targets or shell scripts that call `xcodebuild` internally build in the worktree as before. Use `roost run -- make test` to route them manually.
 
 ## Commands

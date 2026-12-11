@@ -15,13 +15,19 @@ struct OwnerRecord: Equatable {
   var sourceRoot: String
   var command: [String]
   var startedAt: Int
+  /// Set on release when processes that left the build's group still had their cwd in the slot tree.
+  var escaped: Bool
 
-  init(runner: ProcessIdentity, group: ProcessIdentity?, sourceRoot: String, command: [String], startedAt: Int) {
+  init(
+    runner: ProcessIdentity, group: ProcessIdentity?, sourceRoot: String, command: [String], startedAt: Int,
+    escaped: Bool = false
+  ) {
     self.runner = runner
     self.group = group
     self.sourceRoot = sourceRoot
     self.command = command
     self.startedAt = startedAt
+    self.escaped = escaped
   }
 
   init(json: JSONValue) throws {
@@ -39,10 +45,12 @@ struct OwnerRecord: Equatable {
       return s
     }
     self.startedAt = startedAt
+    self.escaped = json["escaped"] == .bool(true)
   }
 
   var json: JSONValue {
     .object([
+      "escaped": .bool(escaped),
       "runner": runner.json,
       "group": group?.json ?? .null,
       "sourceRoot": .string(sourceRoot),

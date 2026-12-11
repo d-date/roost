@@ -24,7 +24,7 @@ Flags before `--` control `roost run` itself:
 
 ## Skipping the build
 
-`--skip-build` and `test-without-building` run whatever the slot last built. `roost run` allows them only when the slot last built your worktree and no source changed since. Otherwise it exits 69 with a message; run the normal build (`swift test`, `xcodebuild test`) instead.
+`--skip-build` and `test-without-building` run whatever the slot last built. `roost run` allows them only when the slot last built your worktree successfully and no source changed since. Otherwise it exits 69 with a message; run the normal build (`swift test`, `xcodebuild test`) instead.
 
 ## When a build waits
 

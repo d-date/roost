@@ -365,6 +365,15 @@ private func leasedCheck(_ slot: SlotPaths) throws -> BusyState? {
     #expect(try await run(skip, cwd: a, cache: cache).status == 0)
   }
 
+  @Test(arguments: [["/bin/sh", "-c", "exit 1"], ["/bin/sh", "-c", "kill -TERM $$"], ["/nonexistent"]])
+  func skipBuildAfterAFailedBuildIsRefused(_ build: [String]) async throws {
+    let repo: TempRepo = try await TempRepo()
+    let a: FilePath = try await repo.addWorktree(name: "agent-a")
+    let cache: TempDir = try TempDir()
+    #expect(try await run(build, cwd: a, cache: cache).status != 0)
+    #expect(try await run(["/bin/sh", "-c", "echo ran", "swift", "test", "--skip-build"], cwd: a, cache: cache).status == 69)
+  }
+
   @Test func untrackedNestedRepositoryIsSkipped() async throws {
     let repo: TempRepo = try await TempRepo()
     let wt: FilePath = try await repo.addWorktree(name: "agent-1")

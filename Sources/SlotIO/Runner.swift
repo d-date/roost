@@ -151,9 +151,13 @@ public enum Runner {
     }
     let saved: [(Int32, sigaction)] = installForwarding()
     defer { restoreHandlers(saved) }
+    // Only a build that exits 0 leaves artifacts a build-skipping run may use; an allowed build-skipping run
+    // builds nothing and so keeps the previous (built) state.
+    var built: Bool = skipsBuild(command)
     // ponytail: release is synchronous, so a cancelled task still completes it without a cancellation shield.
     defer {
-      try? LastUse(sourceRoot: tree.root.string, head: head, usedAt: Int(time(nil))).write(to: slot.last)
+      try? LastUse(sourceRoot: tree.root.string, head: head, usedAt: Int(time(nil)), unbuilt: !built)
+        .write(to: slot.last)
       // The group is drained by now; a process that left it (setsid) and still works in the slot keeps it busy.
       releaseOwner(&owner, slot: slot, tree: slotRoot)
     }
@@ -234,6 +238,7 @@ public enum Runner {
       throw error
     }
     drain(group)
+    if case .exited(0) = status { built = true }
     return exitStatus(status)
   }
 

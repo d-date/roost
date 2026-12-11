@@ -14,6 +14,12 @@ enum ShellLexer {
         while i < command.endIndex {
             let ch: Character = command[i]
 
+            // An unquoted backslash-newline is a line continuation: it vanishes
+            if ch == "\\" && isContinuation(command, at: i) {
+                i = command.index(i, offsetBy: 2)
+                continue
+            }
+
             // A newline separates commands like ';'
             if ch == "\n" {
                 tokens.append(.op(";"))
@@ -82,6 +88,11 @@ enum ShellLexer {
         return tokens
     }
 
+    private static func isContinuation(_ command: String, at i: String.Index) -> Bool {
+        let next: String.Index = command.index(after: i)
+        return next < command.endIndex && command[next] == "\n"
+    }
+
     // Builds one word token starting at `start`, advancing `i` past the word.
     // Returns nil on unbalanced quotes or other unsupported syntax inside the word.
     private static func buildWord(in command: String, from i: inout String.Index) -> ShellToken? {
@@ -124,6 +135,9 @@ enum ShellLexer {
                 if next < command.endIndex && command[next] == "<" { return nil }
                 value.append(ch)
                 i = command.index(after: i)
+
+            case "\\" where isContinuation(command, at: i):
+                i = command.index(i, offsetBy: 2)
 
             case "\\":
                 // Backslash escape outside quotes

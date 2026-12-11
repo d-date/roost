@@ -15,6 +15,10 @@ struct CommandRouterTests {
         ("echo 'a && b' && swift build -c release", "echo 'a && b' && roost run -- swift build -c release"),
         ("cd a\nxcodebuild build", "cd a\nroost run -- xcodebuild build"),
         ("env\nxcodebuild", "env\nroost run -- xcodebuild"),
+        ("swift \\\nbuild", "roost run -- swift \\\nbuild"),
+        ("swift \\\n  build", "roost run -- swift \\\n  build"),
+        ("swift bu\\\nild", "roost run -- swift bu\\\nild"),
+        ("cd a && \\\nswift test", "cd a && \\\nroost run -- swift test"),
     ])
     func rewrites(_ input: String, _ expected: String) {
         #expect(CommandRouter.route(input, routed: routed) == expected)

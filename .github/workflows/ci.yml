@@ -31,8 +31,8 @@ jobs:
           set -o pipefail
           start=$SECONDS
           swift build \
-            -Xswiftc -warn-long-function-bodies=100 \
-            -Xswiftc -warn-long-expression-type-checking=100 \
+            -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies=100 \
+            -Xswiftc -Xfrontend -Xswiftc -warn-long-expression-type-checking=100 \
             2>&1 | tee build.log
           echo "seconds=$((SECONDS - start))" >> "$GITHUB_OUTPUT"
 
@@ -50,8 +50,8 @@ jobs:
           echo "" >> Sources/SlotCore/Config.swift
           start=$SECONDS
           swift build \
-            -Xswiftc -warn-long-function-bodies=100 \
-            -Xswiftc -warn-long-expression-type-checking=100 \
+            -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies=100 \
+            -Xswiftc -Xfrontend -Xswiftc -warn-long-expression-type-checking=100 \
             2>&1
           echo "seconds=$((SECONDS - start))" >> "$GITHUB_OUTPUT"
 

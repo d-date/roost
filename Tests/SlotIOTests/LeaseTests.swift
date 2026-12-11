@@ -319,12 +319,11 @@ private func canLease(_ slot: SlotPaths, afterOpen: () -> Void = {}) throws -> B
 
 @Test func terminatingStoppedGroupDoesNotWaitForKill() async throws {
   // A build that handles SIGTERM, as xcodebuild does; a default-action SIGTERM kills even a stopped process.
-  let pid: pid_t = try spawn(["/usr/bin/perl", "-e", "$SIG{TERM} = sub { exit 3 }; sleep 30"])
+  // perl stops itself only after installing the handler, so no sleep is needed.
+  let pid: pid_t = try spawn(["/usr/bin/perl", "-e", "$SIG{TERM} = sub { exit 3 }; kill 'STOP', $$; sleep 30"])
   let spawned: ProcessIdentity = try #require(ProcessIdentity.of(pid))
   defer { cleanUp(spawned) }
   let group: ProcessIdentity = try #require(ProcessIdentity.of(pid))
-  try await Task.sleep(for: .milliseconds(300))  // lets perl install the handler
-  kill(pid, SIGSTOP)
   try await waitUntil { group.isStopped }
   let start: ContinuousClock.Instant = ContinuousClock.now
   Busy.terminate(group)

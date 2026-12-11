@@ -197,12 +197,13 @@ struct Dir: ~Copyable {
     if try entry(name) == .directory { try removeTree(name) }
   }
 
-  /// Runs `create` (an exclusive create) on a fresh random temp name next to `name` until it does not fail
+  /// Runs `create` (an exclusive create) on a fresh random temp name in this directory until it does not fail
   /// with EEXIST, so an existing entry is never reused or removed. Sets `tmp` to the name created.
   private func createUnique(_ name: String, as tmp: inout String, _ create: (String) -> CInt) throws(Errno) -> CInt {
     try validate(name)
     while true {
-      tmp = ".\(name).slot-tmp-\(String(UInt64.random(in: 0...UInt64.max), radix: 16))"
+      // Independent of `name`, so a 255-byte name still leaves room within NAME_MAX.
+      tmp = ".slot-tmp-\(String(UInt64.random(in: 0...UInt64.max), radix: 16))"
       let result: CInt = create(tmp)
       if result >= 0 { return result }
       if errno != EEXIST { throw Errno(rawValue: errno) }

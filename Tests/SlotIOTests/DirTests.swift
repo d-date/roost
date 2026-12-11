@@ -91,3 +91,15 @@ import Testing
   try t.symlink("x", to: "target")
   #expect(throws: Errno.tooManySymbolicLinkLevels) { _ = try Dir.open(t.path).openFile("x") }
 }
+
+@Test func replacingAMaximumLengthNameWorks() throws {
+  let t = try TempDir()
+  let root = try Dir.open(t.path)
+  let src = try t.file("src.txt", "abc")
+  let long: String = String(repeating: "a", count: 255)
+  try root.replaceFile(long, from: src, executable: false)
+  try root.replaceFile(long, from: src, executable: true)
+  #expect(try root.entry(long) == .file(size: 3, executable: true))
+  try root.replaceSymlink(long, target: "x")
+  #expect(try root.readLink(long) == "x")
+}

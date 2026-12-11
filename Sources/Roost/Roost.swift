@@ -55,12 +55,13 @@ public enum Roost {
   }
 
   /// `roost hook pre-tool-use`: the hook's stdout for `input`, or nil to leave the command unchanged.
-  public static func hook(input: [UInt8]) async throws -> [UInt8]? {
+  /// `executable` is the absolute path the rewritten command runs roost from.
+  public static func hook(input: [UInt8], executable: String) async throws -> [UInt8]? {
     guard let cwd: String = (try? JSON.parse(input))?["cwd"]?.string else { return nil }
     let config: Config = try Config.load(mainRoot: await SourceTreeLocator.mainRoot(cwd: FilePath(cwd)))
     return await PreToolUse.respond(
       to: input, isSourceTree: { (cwd: String) async -> Bool in await SourceTreeLocator.locate(cwd: FilePath(cwd)) != nil },
-      routed: config.routedCommands)
+      routed: config.routedCommands, roost: executable)
   }
 
   private static func repository(_ cwd: String) async throws -> (SlotLayout, Config) {

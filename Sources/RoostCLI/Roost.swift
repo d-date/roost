@@ -1,6 +1,7 @@
 import ArgumentParser
 import Roost
 import Darwin
+import MachO
 
 @main
 struct RoostCommand: AsyncParsableCommand {
@@ -85,7 +86,7 @@ struct PreToolUseHook: AsyncParsableCommand {
   /// Always exits 0: a hook failure must never block the command.
   func run() async {
     do {
-      if let output: [UInt8] = try await Roost.hook(input: try readStandardInput()) {
+      if let output: [UInt8] = try await Roost.hook(input: try readStandardInput(), executable: try executablePath()) {
         print(String(decoding: output, as: UTF8.self), terminator: "")
       }
     } catch {
@@ -96,6 +97,18 @@ struct PreToolUseHook: AsyncParsableCommand {
 
 private struct ReadError: Error, CustomStringConvertible {
   let description: String
+}
+
+/// The resolved absolute path of this executable.
+private func executablePath() throws -> String {
+  var size: UInt32 = 0
+  _ = _NSGetExecutablePath(nil, &size)
+  var raw: [CChar] = [CChar](repeating: 0, count: Int(size))
+  guard _NSGetExecutablePath(&raw, &size) == 0, let resolved: UnsafeMutablePointer<CChar> = realpath(raw, nil) else {
+    throw ReadError(description: "cannot resolve the roost executable path")
+  }
+  defer { free(resolved) }
+  return String(cString: resolved)
 }
 
 private func readStandardInput() throws -> [UInt8] {

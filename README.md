@@ -30,7 +30,7 @@ Install as a plugin so the hook fires automatically in every session:
 /plugin install roost@roost
 ```
 
-The plugin registers a `PreToolUse` hook on `Bash`. When your working directory is inside a Claude Code worktree (`<repo>/.claude/worktrees/`), the hook rewrites `xcodebuild`, `swift build`, and `swift test` commands to `roost run -- <command>` before they run.
+The plugin registers a `PreToolUse` hook on `Bash`. When your working directory is inside a Claude Code worktree (`<repo>/.claude/worktrees/`), the hook rewrites `xcodebuild`, `swift build`, and `swift test` commands to `/absolute/path/to/roost run -- <command>` before they run. The rewrite names the `roost` binary that ran the hook by its resolved absolute path, so a leading `PATH=...` assignment in the command cannot hide it.
 
 The hook works via `hookSpecificOutput.updatedInput` only. It never sets `permissionDecision` and never blocks a command. If `roost` is not on `PATH` or the hook fails for any reason, the original command runs unchanged (fails open).
 

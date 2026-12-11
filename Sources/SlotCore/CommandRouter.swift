@@ -1,10 +1,12 @@
-/// Routes build commands by inserting "roost run -- " before the program in
-/// each simple command that matches a routed entry.
+/// Routes build commands by inserting "<roost> run -- " before the program in
+/// each simple command that matches a routed entry. `roost` is the absolute path
+/// of the roost executable: leading assignments such as PATH=... apply to the
+/// lookup of the inserted word, so a bare name might not resolve.
 ///
 /// Returns nil when no insertion is needed (command already routed, no match,
 /// or unsupported shell syntax).
 public enum CommandRouter {
-    public static func route(_ command: String, routed: [String]) -> String? {
+    public static func route(_ command: String, routed: [String], roost: String) -> String? {
         guard let tokens = ShellLexer.lex(command) else { return nil }
 
         // Split tokens into simple commands at every operator
@@ -27,9 +29,10 @@ public enum CommandRouter {
 
         guard !insertionPoints.isEmpty else { return nil }
 
+        let prefix: String = shellQuoted(roost) + " run -- "
         var result: String = command
         for pt in insertionPoints.sorted(by: >) {
-            result.insert(contentsOf: "roost run -- ", at: pt)
+            result.insert(contentsOf: prefix, at: pt)
         }
         return result
     }
@@ -59,7 +62,7 @@ public enum CommandRouter {
         let insertPt: String.Index = firstRange.lowerBound
 
         // A command already routed through "roost" is never rewritten
-        if firstWord == "roost" { return nil }
+        if basename(firstWord) == "roost" { return nil }
 
         if firstWord == "env" {
             // Skip "env" itself, then its NAME=value arguments
@@ -99,6 +102,18 @@ public enum CommandRouter {
             if let second = second, r == base + " " + second { return true }
         }
         return false
+    }
+
+    /// `s` as one shell word: bare when it has only safe characters, else single-quoted.
+    private static func shellQuoted(_ s: String) -> String {
+        let safe: Bool = !s.isEmpty && s.unicodeScalars.allSatisfy { (c: Unicode.Scalar) -> Bool in
+            switch c {
+            case "a"..."z", "A"..."Z", "0"..."9", "/", ".", "_", "-", "+": return true
+            default: return false
+            }
+        }
+        if safe { return s }
+        return "'" + s.split(separator: "'", omittingEmptySubsequences: false).joined(separator: "'\\''") + "'"
     }
 
     private static func basename(_ path: String) -> String {

@@ -102,7 +102,7 @@ private func hookInput(cwd: FilePath, command: String) -> String {
     let r: Captured = try await box.roost(["hook", "pre-tool-use"], stdin: hookInput(cwd: box.worktree, command: "swift build"))
     #expect(r.status == 0)
     let out: JSONValue = try JSON.parse(Array(r.out.utf8))
-    #expect(out["hookSpecificOutput"]?["updatedInput"]?["command"]?.string == "roost run -- swift build")
+    #expect(out["hookSpecificOutput"]?["updatedInput"]?["command"]?.string == "\(realPath(FilePath(binary))) run -- swift build")
     #expect(out["hookSpecificOutput"]?["updatedInput"]?["description"]?.string == "build")
     #expect(out["hookSpecificOutput"]?["permissionDecision"] == nil)
   }
@@ -121,7 +121,7 @@ private func hookInput(cwd: FilePath, command: String) -> String {
     try box.writeRepoConfig(#"{"routedCommands": ["make"]}"#)
     let r: Captured = try await box.roost(["hook", "pre-tool-use"], stdin: hookInput(cwd: box.worktree, command: "make test"))
     #expect(try JSON.parse(Array(r.out.utf8))["hookSpecificOutput"]?["updatedInput"]?["command"]?.string
-      == "roost run -- make test")
+      == "\(realPath(FilePath(binary))) run -- make test")
   }
 
   @Test func runTimesOutWhenEverySlotIsLeased() async throws {

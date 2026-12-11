@@ -61,11 +61,13 @@ private final class Flag: @unchecked Sendable {
   #expect(mkfifo(file.string, 0o600) == 0)
   let threw: Flag = Flag()
   let done: DispatchSemaphore = DispatchSemaphore(value: 0)
+  // A blocking open never returns, so a generous timeout still catches it; parallel tests on CI
+  // can delay this block's start by over a second.
   DispatchQueue.global().async {
     threw.value = (try? Config.load(files: [file])) == nil
     done.signal()
   }
-  if done.wait(timeout: .now() + 1) == .timedOut {
+  if done.wait(timeout: .now() + 10) == .timedOut {
     Issue.record("Config.load blocked on a FIFO")
     // Give the blocked open a writer so the thread can finish.
     _ = Darwin.close(open(file.string, O_WRONLY | O_NONBLOCK))

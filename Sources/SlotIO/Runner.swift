@@ -11,6 +11,10 @@ nonisolated(unsafe) private var forwardGroup: Int32 = 0
 /// A signal that arrived after the handlers were installed but before the pgid was known.
 nonisolated(unsafe) private var pendingSignal: Int32 = 0
 private let forwardedSignals: [Int32] = [SIGINT, SIGTERM, SIGHUP]
+// ponytail: the globals above serve one slot run at a time, so a process runs at most one; per-run
+// forwarding state behind a registry if a host ever needs concurrent runs.
+nonisolated(unsafe) private var slotRunActive: Bool = false
+private let slotRunQueue: DispatchQueue = DispatchQueue(label: "roost.slot-run")
 
 private struct RunnerError: Error, CustomStringConvertible {
   let description: String
@@ -41,6 +45,17 @@ public enum Runner {
     guard let tree: SourceTree = await SourceTreeLocator.locate(cwd: cwd),
       let head: String = try? await Git(tree.root).head()
     else { return await runInPlace(command, cwd: cwd, stdout: stdout, stderr: stderr) }
+
+    let claimed: Bool = slotRunQueue.sync { () -> Bool in
+      if slotRunActive { return false }
+      slotRunActive = true
+      return true
+    }
+    guard claimed else {
+      say("roost: another run is already active in this process", to: stderr)
+      return 70
+    }
+    defer { slotRunQueue.sync { slotRunActive = false } }
 
     let layout: SlotLayout = SlotLayout(cacheRoot: cacheRoot, repoKey: RepoKey.make(mainRoot: tree.mainRoot.string))
     let status: Int32

@@ -228,6 +228,22 @@ private func slot0(_ repo: TempRepo, _ cache: TempDir) -> SlotPaths {
     #expect(try await repo.git.run(["-C", tree.string, "rev-parse", "HEAD"]) == agentHead)
   }
 
+  /// The signal forwarding is process-wide, so a second slot run in the same process fails fast.
+  @Test func concurrentRunInOneProcessIsRefused() async throws {
+    let repo: TempRepo = try await TempRepo()
+    let wt: FilePath = try await repo.addWorktree(name: "agent-1")
+    let other: FilePath = try await repo.addWorktree(name: "agent-2")
+    let cache: TempDir = try TempDir()
+    let otherCache: TempDir = try TempDir()
+    async let first: Captured = run(["/bin/sleep", "3"], cwd: wt, cache: cache)
+    try await Task.sleep(for: .seconds(1))
+    let second: Captured = try await run(["/usr/bin/true"], cwd: other, cache: otherCache)
+    #expect(second.status == 70)
+    #expect(second.err.contains("already"))
+    #expect(try await first.status == 0)
+    #expect(try await run(["/usr/bin/true"], cwd: other, cache: otherCache).status == 0)
+  }
+
   @Test func untrackedNestedRepositoryIsSkipped() async throws {
     let repo: TempRepo = try await TempRepo()
     let wt: FilePath = try await repo.addWorktree(name: "agent-1")

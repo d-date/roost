@@ -8,7 +8,8 @@ import SlotJSON
 import SystemPackage
 
 public enum Roost {
-  /// `roost run`: the process exit status. A config error exits 78 (`EX_CONFIG`).
+  /// `roost run`: the process exit status. A config error exits 78 (`EX_CONFIG`). Signal forwarding is
+  /// process-wide, so a call made while another slot run is active in this process exits 70.
   public static func run(command: [String], cwd: String, slotCount: Int?, timeout: Duration?) async -> Int32 {
     let path: FilePath = FilePath(cwd)
     var config: Config

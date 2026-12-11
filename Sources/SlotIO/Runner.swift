@@ -185,14 +185,14 @@ public enum Runner {
     return exitStatus(status)
   }
 
-  /// Creates `<slot>/tree` as a worktree at `head`, replacing whatever is there if it is not a worktree of this repo.
-  /// A `tree` that is not a real directory (a symlink) is removed, never followed.
+  /// Creates `<slot>/tree` as a worktree at `head`, replacing whatever is there if it is not this slot's own
+  /// detached worktree of this repo. A `tree` that is not a real directory (a symlink) is removed, never followed,
+  /// and so is an invalid tree's `.git`.
   private static func ensureTree(_ slot: SlotPaths, source: Git, head: String) async throws {
     let root: Dir = try Dir.open(slot.root)
     switch try root.entry("tree") {
     case .directory?:
-      let mainCommon: FilePath = realPath(try await source.commonDir())
-      if let common: FilePath = try? await Git(slot.tree).commonDir(), realPath(common) == mainCommon { return }
+      if await isSlotWorktree(slot, source: source) { return }
       try root.removeTree("tree")
     case nil:
       break
@@ -200,6 +200,22 @@ public enum Runner {
       try root.removeTree("tree")
     }
     try await source.addWorktree(at: slot.tree, commit: head)
+  }
+
+  /// Whether `tree`'s git dir is a worktree admin dir of the source's repository (`<common>/worktrees/<id>`),
+  /// that admin dir names `<slot>/tree/.git` as its worktree, and HEAD is detached. A `.git` that points at the
+  /// main checkout or at another worktree fails, so a later reset cannot rewrite their HEAD or index.
+  private static func isSlotWorktree(_ slot: SlotPaths, source: Git) async -> Bool {
+    let tree: FilePath = realPath(slot.root).appending("tree")
+    guard let common: FilePath = try? await source.commonDir(),
+      let gitDir: FilePath = try? await Git(tree).gitDir(),
+      realPath(gitDir).removingLastComponent() == realPath(common).appending("worktrees"),
+      let link: [UInt8] = try? readAll(Dir.open(gitDir).openFile("gitdir"), limit: Int(PATH_MAX) + 1)
+    else { return false }
+    var named: String = String(decoding: link, as: UTF8.self)
+    while named.last == "\n" { named.removeLast() }
+    guard realPath(FilePath(named)) == tree.appending(".git") else { return false }
+    return (try? await Git(tree).headIsDetached()) == true
   }
 
   private static func drain(_ group: ProcessIdentity?) {

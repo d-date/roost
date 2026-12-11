@@ -151,6 +151,51 @@ private func slot0(_ repo: TempRepo, _ cache: TempDir) -> SlotPaths {
     #expect(try Dir.open(slot.root).entry("tree") == .directory)
   }
 
+  /// `tree/.git` aimed at the main checkout's `.git`, as a gitfile or a symlink, passes a common-dir check.
+  @Test(arguments: [true, false]) func treeWhoseGitPointsAtMainCheckoutIsRecreated(gitfile: Bool) async throws {
+    let repo: TempRepo = try await TempRepo()
+    let wt: FilePath = try await repo.addWorktree(name: "agent-1")
+    let fd: FileDescriptor = try FileDescriptor.open(
+      wt.appending("a.swift"), .writeOnly, options: [.create], permissions: [.ownerReadWrite])
+    try fd.closeAfter { _ = try fd.writeAll("let a = 1\n".utf8) }
+    try await repo.git.run(["-C", wt.string, "add", "."])
+    try await repo.git.run(["-C", wt.string, "commit", "-q", "-m", "agent"])
+    let mainHead: String = try await repo.git.run(["rev-parse", "HEAD"])
+    let mainRef: String = try await repo.git.run(["symbolic-ref", "HEAD"])
+    let mainIndex: String = try await repo.git.run(["ls-files", "--stage"])
+    let cache: TempDir = try TempDir()
+    let slot: SlotPaths = slot0(repo, cache)
+    try SlotLayout(cacheRoot: cache.path, repoKey: RepoKey.make(mainRoot: repo.root.string)).create(0)
+    let tree: Dir = try Dir.open(slot.root).descend(FilePath("tree"), create: true)
+    if gitfile {
+      let src: FileDescriptor = try cache.file("gitfile", "gitdir: \(repo.root.string)/.git\n")
+      defer { try? src.close() }
+      try tree.replaceFile(".git", from: src, executable: false)
+    } else {
+      try tree.replaceSymlink(".git", target: repo.root.appending(".git").string)
+    }
+    #expect(try await run(["/usr/bin/true"], cwd: wt, cache: cache).status == 0)
+    #expect(try await repo.git.run(["rev-parse", "HEAD"]) == mainHead)
+    #expect(try await repo.git.run(["symbolic-ref", "HEAD"]) == mainRef)
+    #expect(try await repo.git.run(["ls-files", "--stage"]) == mainIndex)
+    let slotTree: FilePath = realPath(slot.tree)
+    let agentHead: String = try await repo.git.run(["-C", wt.string, "rev-parse", "HEAD"])
+    #expect(try await repo.git.run(["-C", slotTree.string, "rev-parse", "HEAD"]) == agentHead)
+    let gitDir: String = try await repo.git.run(["-C", slotTree.string, "rev-parse", "--absolute-git-dir"])
+    #expect(gitDir.hasPrefix(repo.root.appending(".git/worktrees/").string))
+  }
+
+  @Test func treeOnABranchIsRecreatedDetached() async throws {
+    let repo: TempRepo = try await TempRepo()
+    let wt: FilePath = try await repo.addWorktree(name: "agent-1")
+    let cache: TempDir = try TempDir()
+    #expect(try await run(["/usr/bin/true"], cwd: wt, cache: cache).status == 0)
+    let slotTree: FilePath = realPath(slot0(repo, cache).tree)
+    try await repo.git.run(["-C", slotTree.string, "switch", "-q", "-c", "stray"])
+    #expect(try await run(["/usr/bin/true"], cwd: wt, cache: cache).status == 0)
+    #expect(try await repo.git.run(["-C", slotTree.string, "rev-parse", "--symbolic-full-name", "HEAD"]) == "HEAD\n")
+  }
+
   @Test func untrackedNestedRepositoryIsSkipped() async throws {
     let repo: TempRepo = try await TempRepo()
     let wt: FilePath = try await repo.addWorktree(name: "agent-1")

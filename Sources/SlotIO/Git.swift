@@ -68,6 +68,14 @@ struct Git: Sendable {
         FilePath(try await run(["rev-parse", "--path-format=absolute", "--git-common-dir"]).withoutTrailingNewlines)
     }
 
+    func gitDir() async throws -> FilePath {
+        FilePath(try await run(["rev-parse", "--absolute-git-dir"]).withoutTrailingNewlines)
+    }
+
+    func headIsDetached() async throws -> Bool {
+        try await run(["rev-parse", "--symbolic-full-name", "HEAD"]).withoutTrailingNewlines == "HEAD"
+    }
+
     /// Returns the commit SHA of HEAD, or nil when HEAD is unborn.
     func head() async throws -> String? {
         do {

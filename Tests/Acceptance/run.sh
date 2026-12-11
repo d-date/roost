@@ -110,24 +110,29 @@ put() {
 }
 
 # raw sha, then the sha of a copy (kept at $2) with its signature removed and `strip -S -x` applied.
+# Callers run it in $(...), where bash drops errexit, so every step returns its failure explicitly.
 sums() {
-  local copy=$2
-  cp "$1" "$copy"
-  chmod u+w "$copy"
+  local copy=$2 raw stripped
+  cp "$1" "$copy" || return 1
+  chmod u+w "$copy" || return 1
   codesign --remove-signature "$copy" 2> /dev/null || true
-  strip -S -x "$copy"
-  sections "$copy" > "$copy.sections"
-  echo "$(shasum -a 256 "$1" | cut -d' ' -f1) $(shasum -a 256 "$copy" | cut -d' ' -f1)"
+  strip -S -x "$copy" || return 1
+  sections "$copy" > "$copy.sections" || return 1
+  [ -s "$copy.sections" ] || return 1
+  raw=$(shasum -a 256 "$1" | cut -d' ' -f1) || return 1
+  stripped=$(shasum -a 256 "$copy" | cut -d' ' -f1) || return 1
+  echo "$raw $stripped"
 }
 
 # "<segment>,<section> <sha of its contents>" for every section of a Mach-O file. `otool -X` still prefixes
 # data sections with addresses, which are dropped so a section compares by its bytes alone.
 sections() {
-  local seg sect
+  local seg sect sha
   otool -l "$1" | awk '$1 == "sectname" { s = $2 } $1 == "segname" && s != "" { print $2, s; s = "" }' |
     while read -r seg sect; do
-      echo "$seg,$sect $(otool -X -s "$seg" "$sect" "$1" | sed $'s/^[0-9a-f]*\t//' | shasum -a 256 | cut -d' ' -f1)"
-    done
+      sha=$(otool -X -s "$seg" "$sect" "$1" | sed $'s/^[0-9a-f]*\t//' | shasum -a 256 | cut -d' ' -f1) || exit 1
+      echo "$seg,$sect $sha"
+    done || return 1
 }
 
 products() { # build products dir (xc) or package dir (sb)
@@ -171,7 +176,11 @@ scratch_build() {
     (cd "$scratch/$SB_DIR" && swift package clean && "${sb[@]}" > "$log" 2>&1)
     products sb "$scratch/$SB_DIR" > "$file.paths"
   fi
-  while read -r p; do echo "${p##*/} $(sums "$p" "$OUT/stripped/clean-$tool-$state-${p##*/}")"; done < "$file.paths" > "$file"
+  local p sum
+  while read -r p; do
+    sum=$(sums "$p" "$OUT/stripped/clean-$tool-$state-${p##*/}") || { echo "cannot read clean product $p" >&2; exit 1; }
+    echo "${p##*/} $sum"
+  done < "$file.paths" > "$file"
   echo "scratch $tool $state: $(counts "$tool" "$log")" >> "$OUT/scratch-counts.txt"
 }
 
@@ -208,7 +217,8 @@ for step in build:T1 rebuild:T1 edit:edit delete:delete switch:T2 back:T1; do
     scratch_build "$tool" "$state"
     read -r swift c ld compiled <<< "$(counts "$tool" "$log")"
     while read -r p; do
-      read -r raw stripped <<< "$(sums "$p" "$OUT/stripped/$label-$tool-${p##*/}")"
+      sum=$(sums "$p" "$OUT/stripped/$label-$tool-${p##*/}") || { echo "cannot read slot product $p" >&2; exit 1; }
+      read -r raw stripped <<< "$sum"
       read -r _ craw cstripped <<< "$(grep "^${p##*/} " "$OUT/scratch-$tool-$state")"
       a=$OUT/stripped/$label-$tool-${p##*/} b=$OUT/stripped/clean-$tool-$state-${p##*/}
       match=$(cmp -s "$a.sections" "$b.sections" && echo yes || echo no)

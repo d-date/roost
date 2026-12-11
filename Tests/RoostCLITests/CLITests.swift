@@ -218,6 +218,34 @@ private func hookInput(cwd: FilePath, command: String) -> String {
     #expect(ProcessProbe.pids(withCwdUnder: realPath(slot.tree).string).isEmpty)
   }
 
+  /// A `roost run` SIGKILLed while `git worktree add` still checks out the slot leaves git running there; the slot
+  /// must stay busy until it finishes. The post-checkout hook stands in for a slow checkout.
+  @Test func killedDuringWorktreeAddKeepsSlotBusy() async throws {
+    let box: Sandbox = try await Sandbox()
+    let slot: SlotPaths = box.layout.slot(0)
+    let marker: FilePath = box.home.appending("hook-started")
+    let hook: FilePath = box.main.appending(".git/hooks/post-checkout")
+    let fd: FileDescriptor = try FileDescriptor.open(
+      hook, .writeOnly, options: [.create, .truncate], permissions: [.ownerReadWriteExecute])
+    try fd.closeAfter { _ = try fd.writeAll("#!/bin/sh\ntouch '\(marker.string)'\nexec /bin/sleep 30\n".utf8) }
+    let started: Bool = try await Subprocess.run(
+      .path(.init(binary)), arguments: ["run", "--slot-count", "1", "--", "/usr/bin/true"],
+      environment: box.environment, workingDirectory: .init(box.worktree.string), input: .none, output: .discarded,
+      error: .discarded
+    ) { (execution: Execution<NoInput, DiscardedOutput, DiscardedOutput>) async throws -> Bool in
+      defer { _ = kill(execution.processIdentifier.value, SIGKILL) }
+      for _ in 0..<500 {
+        if (try? Dir.open(box.home).entry("hook-started")) != nil { return true }
+        try await Task.sleep(for: .milliseconds(20))
+      }
+      return false
+    }.closureResult
+    defer { for pid in ProcessProbe.pids(withCwdUnder: realPath(slot.tree).string) { kill(pid, SIGKILL) } }
+    #expect(started)
+    let r: Captured = try await box.roost(["run", "--slot-count", "1", "--timeout", "2", "--", "/usr/bin/true"])
+    #expect(r.status == 75)
+  }
+
   @Test func interruptIsForwardedToTheBuild() async throws {
     let box: Sandbox = try await Sandbox()
     let slot: SlotPaths = box.layout.slot(0)

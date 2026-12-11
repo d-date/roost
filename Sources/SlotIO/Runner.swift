@@ -106,22 +106,29 @@ public enum Runner {
   ) async throws -> Int32 {
     let slot: SlotPaths = lease.slot
     let source: Git = Git(tree.root)
-    try await ensureTree(slot, source: source, head: head)
-    let slotRoot: FilePath = realPath(slot.root).appending("tree")
-    let slotGit: Git = Git(slotRoot)
-    let slotHead: String? = try await slotGit.head()
-    let tracked: Set<String> = Set(try await source.trackedAt(slotHead ?? head))
-    mirrored(
-      try Mirror.sync(
-        sourceRoot: tree.root, slotTree: slotRoot, inputs: try await source.inputs(), trackedAtSlotHead: tracked,
-        manifest: slot.manifest))
-    // After the mirror: until it completes, the old HEAD is the only record of paths only it tracked.
-    if slotHead != head { try await slotGit.resetMixed(to: head) }
-
+    // Recorded before any git runs in the slot: if `roost run` is SIGKILLed while `worktree add` checks out or a
+    // reset runs, the dead-runner rule's cwd scan finds that git (its cwd is in the tree) and keeps the slot busy.
     guard let runner: ProcessIdentity = ProcessIdentity.of(getpid()) else { throw RunnerError(description: "no self") }
     var owner: OwnerRecord = OwnerRecord(
       runner: runner, group: nil, sourceRoot: tree.root.string, command: command, startedAt: Int(time(nil)))
     try owner.write(to: slot.owner)
+    let slotRoot: FilePath = realPath(slot.root).appending("tree")
+    do {
+      try await ensureTree(slot, source: source, head: head)
+      let slotGit: Git = Git(slotRoot)
+      let slotHead: String? = try await slotGit.head()
+      let tracked: Set<String> = Set(try await source.trackedAt(slotHead ?? head))
+      mirrored(
+        try Mirror.sync(
+          sourceRoot: tree.root, slotTree: slotRoot, inputs: try await source.inputs(), trackedAtSlotHead: tracked,
+          manifest: slot.manifest))
+      // After the mirror: until it completes, the old HEAD is the only record of paths only it tracked.
+      if slotHead != head { try await slotGit.resetMixed(to: head) }
+    } catch {
+      // Every git above has exited; a live caller must not keep the slot busy.
+      try? Dir.open(slot.root).remove("owner.json")
+      throw error
+    }
     let saved: [(Int32, sigaction)] = installForwarding()
     defer { restoreHandlers(saved) }
     // ponytail: release is synchronous, so a cancelled task still completes it without a cancellation shield.

@@ -34,8 +34,9 @@ public struct OutputRewriter: Sendable {
             } else if let lastNL = held.lastIndex(of: UInt8(ascii: "\n")) {
                 safeEnd = lastNL + 1
             } else if held.count > maxLineBytes + tailRoom {
-                // Force flush, keeping only tailRoom bytes
-                safeEnd = held.count - tailRoom
+                // Force flush, keeping only tailRoom bytes and any match that crosses or ends at the cut,
+                // so the byte after it is still seen by the boundary check
+                safeEnd = cutBefore(held.count - tailRoom)
             } else {
                 break
             }
@@ -47,6 +48,15 @@ public struct OutputRewriter: Sendable {
             out.append(contentsOf: rewrite(chunk))
         }
         return out
+    }
+
+    /// Moves `end` back to the start of the earliest (possibly partial) match that does not end before it.
+    private func cutBefore(_ end: Int) -> Int {
+        for p in max(0, end - slotBytes.count)..<end {
+            let n: Int = min(slotBytes.count, held.count - p)
+            if held[p..<(p + n)].elementsEqual(slotBytes[0..<n]) { return p }
+        }
+        return end
     }
 
     // Rewrite all occurrences of slotBytes in buf where the next byte is a valid boundary.

@@ -24,3 +24,13 @@ import Testing
     #expect(tail.count == 8)
     #expect(fed + tail == input)
 }
+
+@Test(arguments: [
+    ("==================== /c/s/tree/f", "==================== /w/f"),
+    ("==================== /c/s/treeX=======", "==================== /c/s/treeX======="),
+])
+func forcedFlushDoesNotCutAMatch(_ input: String, _ expected: String) {
+    var r = OutputRewriter(slotRoot: "/c/s/tree", sourceRoot: "/w", maxLineBytes: 16)
+    let out: [UInt8] = r.feed(Array(input.utf8)) + r.finish()
+    #expect(String(decoding: out, as: UTF8.self) == expected)
+}

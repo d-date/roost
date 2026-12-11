@@ -140,6 +140,10 @@ public enum Runner {
       sourceRoot: tree.root.string, slotRoot: slotRoot.string, callerCwd: tree.callerCwd.string)
     let mapped: [String] = mapper.mapArguments(command)
     let mappedCwd: String = mapper.mapCwd(tree.callerCwd.string)
+    // An empty or fully ignored caller directory is not an input, so the mirror never creates it.
+    if mappedCwd.hasPrefix(slotRoot.string + "/") {
+      _ = try Dir.open(slotRoot).descend(FilePath(String(mappedCwd.dropFirst(slotRoot.string.count + 1))), create: true)
+    }
     var options: PlatformOptions = PlatformOptions()
     options.processGroupID = 0
     options.preSpawnProcessConfigurator = { (attr: inout posix_spawnattr_t?, _: inout posix_spawn_file_actions_t?) in

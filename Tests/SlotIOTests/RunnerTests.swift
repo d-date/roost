@@ -287,6 +287,16 @@ private func leasedCheck(_ slot: SlotPaths) throws -> BusyState? {
     #expect(try cache.list().isEmpty)
   }
 
+  @Test func emptyCallerDirectoryIsCreatedInSlot() async throws {
+    let repo: TempRepo = try await TempRepo()
+    let wt: FilePath = try await repo.addWorktree(name: "agent-1")
+    _ = try Dir.open(wt).descend(FilePath("build/sub"), create: true)
+    let cache: TempDir = try TempDir()
+    let r: Captured = try await run(["/bin/sh", "-c", "pwd"], cwd: wt.appending("build/sub"), cache: cache)
+    #expect(r.status == 0)
+    #expect(r.out == wt.appending("build/sub").string + "\n")
+  }
+
   @Test func untrackedNestedRepositoryIsSkipped() async throws {
     let repo: TempRepo = try await TempRepo()
     let wt: FilePath = try await repo.addWorktree(name: "agent-1")

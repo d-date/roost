@@ -103,7 +103,7 @@ Git state supported inside the slot: `HEAD` equals the source HEAD, so `git rev-
 `roost run [--slot-count N] [--timeout S] -- <command> [args...]`
 
 - Resolves the source tree root from the current directory (`git rev-parse --show-toplevel`) and the main repository root as the parent of `git rev-parse --path-format=absolute --git-common-dir`. The directory is a source tree when its root is under `<main root>/.claude/worktrees/`. The same check is used by the hook, and works from any subdirectory of the worktree.
-- Maps the working directory into the slot. Maps arguments according to "Path scope".
+- Maps the working directory into the slot, creating it there with the no-follow walk when the mirror did not (an empty or fully ignored directory has no inputs). Maps arguments according to "Path scope".
 - Runs the command as a child process in its own process group with the mapped cwd, inherited environment, and stdin.
 - Streams stdout and stderr, splitting at line boundaries, and replaces occurrences of `<slot>/tree` that are followed by `/`, end of line, or a non-path character (`:`, `'`, `"`, whitespace, `)`) with the source root. Exit status is passed through (signals as 128+n).
 - Rejects a slot count outside 1...64 with exit status 64, from the CLI and from library callers alike.

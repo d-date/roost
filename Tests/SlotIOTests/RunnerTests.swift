@@ -297,6 +297,29 @@ private func leasedCheck(_ slot: SlotPaths) throws -> BusyState? {
     #expect(r.out == wt.appending("build/sub").string + "\n")
   }
 
+  /// A post-checkout hook's background writer outlives git; a preparation failure must not free the slot under it.
+  @Test func backgroundHookWriterKeepsSlotBusyAfterPreparationFails() async throws {
+    let repo: TempRepo = try await TempRepo()
+    let wt: FilePath = try await repo.addWorktree(name: "agent-1")
+    let hook: FileDescriptor = try FileDescriptor.open(
+      repo.root.appending(".git/hooks/post-checkout"), .writeOnly, options: [.create, .truncate],
+      permissions: [.ownerReadWriteExecute])
+    try hook.closeAfter { _ = try hook.writeAll("#!/bin/sh\n/bin/sleep 30 > /dev/null 2>&1 &\n".utf8) }
+    let locked: FilePath = wt.appending("locked.txt")
+    let fd: FileDescriptor = try FileDescriptor.open(locked, .writeOnly, options: [.create], permissions: [.ownerReadWrite])
+    try fd.closeAfter { _ = try fd.writeAll("x".utf8) }
+    try check(chmod(locked.string, 0))
+    defer { _ = chmod(locked.string, 0o644) }
+    let cache: TempDir = try TempDir()
+    #expect(try await run(["/usr/bin/true"], cwd: wt, cache: cache).status == 70)
+    let slot: SlotPaths = slot0(repo, cache)
+    let writers: [pid_t] = ProcessProbe.pids(withCwdUnder: realPath(slot.tree).string)
+    defer { for pid in writers { kill(pid, SIGKILL) } }
+    #expect(writers.count == 1)
+    #expect(try OwnerRecord.read(from: slot.owner)?.escaped == true)
+    #expect(try leasedCheck(slot) != .free)
+  }
+
   @Test func untrackedNestedRepositoryIsSkipped() async throws {
     let repo: TempRepo = try await TempRepo()
     let wt: FilePath = try await repo.addWorktree(name: "agent-1")

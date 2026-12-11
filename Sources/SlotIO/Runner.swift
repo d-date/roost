@@ -125,8 +125,8 @@ public enum Runner {
       // After the mirror: until it completes, the old HEAD is the only record of paths only it tracked.
       if slotHead != head { try await slotGit.resetMixed(to: head) }
     } catch {
-      // Every git above has exited; a live caller must not keep the slot busy.
-      try? Dir.open(slot.root).remove("owner.json")
+      // Every git above has exited, but a hook may have left a writer behind.
+      releaseOwner(&owner, slot: slot, tree: slotRoot)
       throw error
     }
     let saved: [(Int32, sigaction)] = installForwarding()
@@ -135,12 +135,7 @@ public enum Runner {
     defer {
       try? LastUse(sourceRoot: tree.root.string, head: head, usedAt: Int(time(nil))).write(to: slot.last)
       // The group is drained by now; a process that left it (setsid) and still works in the slot keeps it busy.
-      if Busy.processes(under: slotRoot).isEmpty {
-        try? Dir.open(slot.root).remove("owner.json")
-      } else {
-        owner.escaped = true
-        try? owner.write(to: slot.owner)
-      }
+      releaseOwner(&owner, slot: slot, tree: slotRoot)
     }
 
     let mapper: PathMapper = PathMapper(
@@ -253,6 +248,16 @@ public enum Runner {
     while named.last == "\n" { named.removeLast() }
     guard realPath(FilePath(named)) == tree.appending(".git") else { return false }
     return (try? await Git(tree).headIsDetached()) == true
+  }
+
+  /// Deletes owner.json, or keeps it marked `escaped` while processes still have their cwd in `tree`.
+  private static func releaseOwner(_ owner: inout OwnerRecord, slot: SlotPaths, tree: FilePath) {
+    if Busy.processes(under: tree).isEmpty {
+      try? Dir.open(slot.root).remove("owner.json")
+    } else {
+      owner.escaped = true
+      try? owner.write(to: slot.owner)
+    }
   }
 
   private static func drain(_ group: ProcessIdentity?) {

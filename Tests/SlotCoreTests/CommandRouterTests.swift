@@ -42,6 +42,8 @@ struct CommandRouterTests {
         "xcodebuild -scheme \"$(cat s)\"",
         "xcodebuild \"`x`\"",
         "echo \"$(x \" ; xcodebuild \"x)\"",
+        "[[\nxcodebuild == \"$tool\"\n]]",
+        "[[ $t == x ]] && xcodebuild",
     ])
     func leavesUnchanged(_ input: String) {
         #expect(CommandRouter.route(input, routed: routed, roost: "/u/roost") == nil)

@@ -82,6 +82,8 @@ enum ShellLexer {
 
             // Build a word token starting at i
             guard let token = buildWord(in: command, from: &i) else { return nil }
+            // `[[ ... ]]` may span lines that are not separate commands: unsupported
+            if case .word(_, let range) = token, command[range] == "[[" { return nil }
             tokens.append(token)
         }
 

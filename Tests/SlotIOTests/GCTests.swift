@@ -264,3 +264,17 @@ private final class Failures: @unchecked Sendable {
   #expect(throws: Errno.notDirectory) { _ = try layout.existingSlots() }
   #expect(throws: Errno.notDirectory) { _ = try SlotLease(tryLocking: layout.slot(0)) }
 }
+
+/// A build can add a DerivedData folder after the slot was measured; removal must take it too.
+@Test func derivedDataAddedAfterMeasuringIsRemovedWithTheSlot() async throws {
+  let f: Fixture = Fixture()
+  let paths: SlotPaths = try f.slot(0, daysAgo: 30)
+  let tree: String = realPath(paths.tree).string
+  let actions: [GCAction] = try await GC.collect(
+    layout: f.layout, config: f.config(slots: 2), now: now, dryRun: false, derivedDataRoot: f.derivedRoot,
+    capBytes: nil, afterMeasuring: { () async throws -> Void in
+      try await f.derivedFolder("App-late", workspace: tree + "/App.xcworkspace")
+    })
+  #expect(actions.map { (a: GCAction) -> Int in a.slot } == [0])
+  #expect(try f.derived.list().isEmpty)
+}

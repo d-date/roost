@@ -29,15 +29,18 @@ public enum GC {
   static func collect(
     layout: SlotLayout, config: Config, now: Int, dryRun: Bool, derivedDataRoot: FilePath, capBytes: Int64?,
     capOnly: Bool = false, afterUnlinkingLock: (SlotPaths) -> Void = { (_: SlotPaths) in },
+    afterMeasuring: () async throws -> Void = {},
     onFailure: (Int, any Error) -> Void = { (_: Int, _: any Error) in }
   ) async throws -> [GCAction] {
     let slots: [Candidate] = try await measure(layout: layout, derivedDataRoot: derivedDataRoot)
+    try await afterMeasuring()
     var actions: [GCAction] = []
     var kept: [Candidate] = []
     var failed: Set<Int> = []
     func removed(_ slot: Candidate) async -> Bool {
       do {
-        return try await remove(slot, dryRun: dryRun, afterUnlinkingLock: afterUnlinkingLock)
+        return try await remove(
+          slot, dryRun: dryRun, derivedDataRoot: derivedDataRoot, afterUnlinkingLock: afterUnlinkingLock)
       } catch {
         onFailure(slot.paths.index, error)
         failed.insert(slot.paths.index)
@@ -72,7 +75,6 @@ public enum GC {
 
   struct Candidate {
     let paths: SlotPaths
-    let folders: [FilePath]
     /// The slot directory plus its DerivedData folders.
     let bytes: Int64
     let lastUsed: Int
@@ -86,25 +88,30 @@ public enum GC {
       let folders: [FilePath] = DerivedData.owned(by: realPath(paths.root).appending("tree"), in: derived)
       var bytes: Int64 = try Disk.allocatedBytes(paths.root)
       for folder in folders { bytes += try Disk.allocatedBytes(folder) }
-      slots.append(Candidate(paths: paths, folders: folders, bytes: bytes, lastUsed: lastUsed(paths)))
+      slots.append(Candidate(paths: paths, bytes: bytes, lastUsed: lastUsed(paths)))
     }
     return slots
   }
 
   /// Whether the slot was (or, in a dry run, would be) removed: only while holding its lease, only if no build
   /// is left in it, and only if no build used it since it was measured.
-  private static func remove(_ slot: Candidate, dryRun: Bool, afterUnlinkingLock: (SlotPaths) -> Void)
-    async throws -> Bool
-  {
+  private static func remove(
+    _ slot: Candidate, dryRun: Bool, derivedDataRoot: FilePath, afterUnlinkingLock: (SlotPaths) -> Void
+  ) async throws -> Bool {
     guard let lease: SlotLease = try SlotLease(tryLocking: slot.paths) else { return false }
     guard Busy.check(lease.slot) == .free, lastUsed(slot.paths) == slot.lastUsed else { return false }
-    if !dryRun { try await delete(slot, holding: lease, afterUnlinkingLock: afterUnlinkingLock) }
+    if !dryRun {
+      // Listed again under the lease: a build may have added a folder after the slot was measured.
+      let folders: [FilePath] = await DerivedData.folders(
+        workspaceUnder: realPath(slot.paths.root).appending("tree"), root: derivedDataRoot)
+      try await delete(folders: folders, holding: lease, afterUnlinkingLock: afterUnlinkingLock)
+    }
     return true
   }
 
   /// Acquirers that race with this see the lock taken, then the slot gone (see `SlotLease`).
   private static func delete(
-    _ slot: Candidate, holding lease: borrowing SlotLease, afterUnlinkingLock: (SlotPaths) -> Void
+    folders: [FilePath], holding lease: borrowing SlotLease, afterUnlinkingLock: (SlotPaths) -> Void
   ) async throws {
     let paths: SlotPaths = lease.slot
     if try Dir.open(paths.root).entry("tree") == .directory {
@@ -119,7 +126,7 @@ public enum GC {
         if let common { _ = try? await Git(common).run(["worktree", "prune"]) }
       }
     }
-    for folder in slot.folders {
+    for folder in folders {
       try Dir.open(folder.removingLastComponent()).removeTree(folder.lastComponent!.string)
     }
     // `lock` goes last: while it is linked and held, no acquirer can lease the slot. Once it is unlinked, one

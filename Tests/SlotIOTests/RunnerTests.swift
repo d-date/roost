@@ -271,6 +271,22 @@ private func leasedCheck(_ slot: SlotPaths) throws -> BusyState? {
     #expect(try leasedCheck(slot) == .free)
   }
 
+  @Test(.timeLimit(.minutes(1)), arguments: [-1, 0, 65])
+  func slotCountOutOfRangeIsUsageError(_ count: Int) async throws {
+    let repo: TempRepo = try await TempRepo()
+    let wt: FilePath = try await repo.addWorktree(name: "agent-1")
+    let cache: TempDir = try TempDir()
+    let devNull: FileDescriptor = try FileDescriptor.open("/dev/null", .writeOnly)
+    defer { try? devNull.close() }
+    var config: Config = Config.defaults
+    config.slotCount = count
+    let status: Int32 = await Runner.run(
+      command: ["/usr/bin/true"], cwd: wt, config: config, cacheRoot: cache.path, timeout: nil,
+      afterRun: { (_: SlotLayout, _: Config) in }, stdout: devNull, stderr: devNull, mirrored: { (_: MirrorStats) in })
+    #expect(status == 64)
+    #expect(try cache.list().isEmpty)
+  }
+
   @Test func untrackedNestedRepositoryIsSkipped() async throws {
     let repo: TempRepo = try await TempRepo()
     let wt: FilePath = try await repo.addWorktree(name: "agent-1")

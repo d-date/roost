@@ -42,6 +42,10 @@ public enum Runner {
       say("roost: run needs a command after --", to: stderr)
       return 64
     }
+    guard (1...64).contains(config.slotCount) else {
+      say("roost: the slot count must be from 1 to 64", to: stderr)
+      return 64
+    }
     guard let tree: SourceTree = await SourceTreeLocator.locate(cwd: cwd),
       let head: String = try? await Git(tree.root).head()
     else { return await runInPlace(command, cwd: cwd, stdout: stdout, stderr: stderr) }

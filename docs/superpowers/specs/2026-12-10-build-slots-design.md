@@ -106,6 +106,7 @@ Git state supported inside the slot: `HEAD` equals the source HEAD, so `git rev-
 - Maps the working directory into the slot. Maps arguments according to "Path scope".
 - Runs the command as a child process in its own process group with the mapped cwd, inherited environment, and stdin.
 - Streams stdout and stderr, splitting at line boundaries, and replaces occurrences of `<slot>/tree` that are followed by `/`, end of line, or a non-path character (`:`, `'`, `"`, whitespace, `)`) with the source root. Exit status is passed through (signals as 128+n).
+- Rejects a slot count outside 1...64 with exit status 64, from the CLI and from library callers alike.
 - Runs at most one slot build per process: the signal forwarding state is process-wide, so a library caller that starts a second `Roost.run` while one is active in the same process gets exit status 70 and a stderr message instead of a second run. Separate `roost run` processes are unaffected.
 - Does not add build settings. DerivedData stays in Xcode's default location so the shared `ModuleCache.noindex` and `SDKExplicitPrecompiledModules` stay shared.
 

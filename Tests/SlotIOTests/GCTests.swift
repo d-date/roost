@@ -279,3 +279,21 @@ private final class Failures: @unchecked Sendable {
   #expect(actions.map { (a: GCAction) -> Int in a.slot } == [0])
   #expect(try f.derived.list().isEmpty)
 }
+
+/// Only the slot's own registration is dropped; another prunable worktree of the user's repo is left alone.
+@Test func removingASlotLeavesOtherMissingWorktreesRegistered() async throws {
+  let f: Fixture = Fixture()
+  let repo: TempRepo = try await TempRepo()
+  let paths: SlotPaths = try f.slot(0, daysAgo: 30)
+  try Dir.open(paths.root).removeTree("tree")
+  try await repo.git.addWorktree(at: paths.tree, commit: "HEAD")
+  try await repo.git.addWorktree(at: repo.root.appending("other"), commit: "HEAD")
+  try Dir.open(repo.root).removeTree("other")
+  let admin: FilePath = repo.root.appending(".git/worktrees")
+  #expect(try Dir.open(admin).names().sorted() == ["other", "tree"])
+
+  let actions: [GCAction] = try await f.collect(f.config(slots: 2))
+  #expect(actions.map { (a: GCAction) -> Int in a.slot } == [0])
+  #expect(try !f.exists(0))
+  #expect((try? Dir.open(admin).names()) ?? [] == ["other"])
+}

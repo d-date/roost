@@ -116,10 +116,16 @@ public enum GC {
     let paths: SlotPaths = lease.slot
     if try Dir.open(paths.root).entry("tree") == .directory {
       // Deleted in-process under the lease: a `git worktree remove` subprocess would keep deleting files after a
-      // SIGKILLed gc released the lease. `prune` then drops only the registration, which is safe to interrupt.
-      let common: FilePath? = try? await Git(realPath(paths.root).appending("tree")).commonDir()
+      // SIGKILLed gc released the lease. Only this slot's registration goes; `git worktree prune` would also drop
+      // the user's other worktrees whose directories are missing.
+      let tree: FilePath = realPath(paths.root).appending("tree")
+      let common: FilePath? = try? await Git(tree).commonDir()
+      let ids: [String] = common.map { (c: FilePath) -> [String] in registrations(of: tree, in: c) } ?? []
       try Dir.open(paths.root).removeTree("tree")
-      if let common { _ = try? await Git(common).run(["worktree", "prune"]) }
+      if let common, !ids.isEmpty {
+        let admin: Dir = try Dir.open(common.appending("worktrees"))
+        for id in ids { try admin.removeTree(id) }
+      }
     }
     for folder in folders {
       try Dir.open(folder.removingLastComponent()).removeTree(folder.lastComponent!.string)
@@ -133,6 +139,21 @@ public enum GC {
     let parent: Dir = try Dir.open(paths.root.removingLastComponent())
     if unlinkat(parent.fd.rawValue, paths.root.lastComponent!.string, AT_REMOVEDIR) != 0 && errno != ENOTEMPTY {
       throw Errno(rawValue: errno)
+    }
+  }
+
+  /// Entries of `<common>/worktrees` whose `gitdir` file names `tree/.git`, as `ensureTree` checks.
+  private static func registrations(of tree: FilePath, in common: FilePath) -> [String] {
+    guard let admin: Dir = try? Dir.open(common.appending("worktrees")), let ids: [String] = try? admin.names() else {
+      return []
+    }
+    return ids.filter { (id: String) -> Bool in
+      guard let entry: Dir = try? admin.descend(FilePath(id), create: false),
+        let link: [UInt8] = try? readAll(entry.openFile("gitdir"), limit: Int(PATH_MAX) + 1)
+      else { return false }
+      var named: String = String(decoding: link, as: UTF8.self)
+      while named.last == "\n" { named.removeLast() }
+      return realPath(FilePath(named)) == tree.appending(".git")
     }
   }
 

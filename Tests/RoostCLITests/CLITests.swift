@@ -6,9 +6,21 @@ import SystemPackage
 import Testing
 @testable import SlotIO
 
-/// `swift build` puts the product next to the test bundle's build products.
-private let binary: String = FilePath(#filePath).removingLastComponent().removingLastComponent()
-  .removingLastComponent().appending(".build/debug/roost").string
+/// The `roost` product next to this test bundle (`<products>/RoostCLITests.xctest/Contents/MacOS/RoostCLITests`),
+/// so `swift test -c release` runs the release product.
+private let binary: String = {
+  var info: Dl_info = Dl_info()
+  guard dladdr(#dsohandle, &info) != 0, let name: UnsafePointer<CChar> = info.dli_fname else { return "roost" }
+  var products: FilePath = FilePath(String(cString: name))
+  for _ in 0..<4 { products.removeLastComponent() }
+  return products.appending("roost").string
+}()
+
+#if DEBUG
+  private let debugBuild: Bool = true
+#else
+  private let debugBuild: Bool = false
+#endif
 
 private struct Captured {
   let status: Int32
@@ -178,7 +190,8 @@ private func hookInput(cwd: FilePath, command: String) -> String {
     #expect(text.out.contains(box.worktree.string))
   }
 
-  @Test func killedBeforeContinueIsReclaimed() async throws {
+  /// Needs the DEBUG-only `ROOST_TEST_PAUSE_BEFORE_CONT` seam in the product.
+  @Test(.enabled(if: debugBuild)) func killedBeforeContinueIsReclaimed() async throws {
     let box: Sandbox = try await Sandbox()
     let slot: SlotPaths = box.layout.slot(0)
     let group: ProcessIdentity? = try await Subprocess.run(

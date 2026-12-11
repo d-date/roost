@@ -58,7 +58,8 @@ enum Busy {
     guard let record: OwnerRecord = (try? OwnerRecord.read(from: slot.owner)) ?? nil else { return .free }
     if record.escaped { return scanCwd(slot, record: record, killStopped: false) }
     if let group: ProcessIdentity = record.group {
-      guard groupIsAlive(group) else { return .free }
+      // A SIGKILLed `roost run` never marked escaped descendants, so look for them before freeing.
+      guard groupIsAlive(group) else { return scanCwd(slot, record: record, killStopped: false) }
       if !record.runner.isAlive && group.isStopped {
         // `roost run` died between spawn and SIGCONT: the build never ran.
         _ = kill(-group.pid, SIGKILL)
@@ -110,13 +111,14 @@ enum Busy {
 
   /// Covers `roost run` dying before it recorded its child: stopped processes under the tree never ran
   /// and are killed; any running one keeps the slot busy. With `killStopped` false (processes that escaped
-  /// a finished build), every live one keeps the slot busy and none is signalled.
+  /// a finished build or a recorded group that is gone), every live one keeps the slot busy and none is
+  /// signalled. The calling process never counts, so its own cwd cannot pin a slot.
   /// A `tree` that is not a real directory holds no build, and following a symlink would scan elsewhere.
   private static func scanCwd(_ slot: SlotPaths, record: OwnerRecord?, killStopped: Bool) -> BusyState {
     guard (try? Dir.open(slot.root).entry("tree")) == .directory else { return .free }
     var busy: Bool = false
-    for pid in ProcessProbe.pids(withCwdUnder: realPath(slot.root).appending("tree").string) {
-      guard let id: ProcessIdentity = ProcessIdentity.of(pid), id.isAlive else { continue }
+    for pid in processes(under: realPath(slot.root).appending("tree")) {
+      guard let id: ProcessIdentity = ProcessIdentity.of(pid) else { continue }
       if killStopped && id.isStopped {
         _ = kill(pid, SIGKILL)
       } else {

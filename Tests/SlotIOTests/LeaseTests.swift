@@ -342,3 +342,21 @@ func ownerRecordWithReservedPidIsRejected(_ pid: pid_t) throws {
   #expect(throws: RecordError.self) { try OwnerRecord.read(from: paths.owner) }
   #expect(Busy.check(paths) == .free)
 }
+
+/// `roost run` was SIGKILLed, so release never marked the record escaped: a descendant that left the recorded
+/// group (now gone) and still works in the slot keeps it busy, and is not signalled.
+@Test func deadGroupWithProcessInSlotStaysBusy() async throws {
+  let f: Fixture = Fixture()
+  let paths: SlotPaths = try f.slot(0)
+  let record: OwnerRecord = owner(runner: try deadIdentity(), group: try deadIdentity())
+  try record.write(to: paths.owner)
+  #expect(Busy.check(paths) == .free)
+  let pid: pid_t = try spawn(["/bin/sleep", "30"], cwd: paths.tree.string)
+  let spawned: ProcessIdentity = try #require(ProcessIdentity.of(pid))
+  defer { cleanUp(spawned) }
+  try await waitUntil { ProcessProbe.pids(withCwdUnder: paths.tree.string).contains(pid) }
+  kill(pid, SIGSTOP)
+  try await waitUntil { spawned.isStopped }
+  #expect(Busy.check(paths) == .busy(record))
+  #expect(spawned.isAlive)
+}

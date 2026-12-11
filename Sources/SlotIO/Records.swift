@@ -73,28 +73,22 @@ struct LastUse: Equatable {
   var sourceRoot: String
   var head: String
   var usedAt: Int
-  /// The slot holds this tree's sources, but a refused build-skipping run mirrored them without building.
-  var unbuilt: Bool
 
-  init(sourceRoot: String, head: String, usedAt: Int, unbuilt: Bool = false) {
+  init(sourceRoot: String, head: String, usedAt: Int) {
     self.sourceRoot = sourceRoot
     self.head = head
     self.usedAt = usedAt
-    self.unbuilt = unbuilt
   }
 
   init(json: JSONValue) throws {
     guard let sourceRoot: String = json["sourceRoot"]?.string, let head: String = json["head"]?.string,
       let usedAt: Int = json["usedAt"]?.int
     else { throw RecordError(reason: "last use fields") }
-    self.init(sourceRoot: sourceRoot, head: head, usedAt: usedAt, unbuilt: json["unbuilt"] == .bool(true))
+    self.init(sourceRoot: sourceRoot, head: head, usedAt: usedAt)
   }
 
   var json: JSONValue {
-    .object([
-      "sourceRoot": .string(sourceRoot), "head": .string(head), "usedAt": .number(Double(usedAt)),
-      "unbuilt": .bool(unbuilt),
-    ])
+    .object(["sourceRoot": .string(sourceRoot), "head": .string(head), "usedAt": .number(Double(usedAt))])
   }
 
   func write(to path: FilePath) throws { try writeJSON(json, to: path) }

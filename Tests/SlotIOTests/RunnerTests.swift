@@ -26,12 +26,12 @@ private func readAll(_ fd: FileDescriptor) throws -> String {
 
 /// Runs `command` from `cwd` with stdout and stderr captured through pipes (outputs here are small).
 private func run(
-  _ command: [String], cwd: FilePath, cache: TempDir, stats: StatsLog = StatsLog()
+  _ command: [String], cwd: FilePath, cache: TempDir, stats: StatsLog = StatsLog(), config: Config = Config.defaults
 ) async throws -> Captured {
   let out: (readEnd: FileDescriptor, writeEnd: FileDescriptor) = try FileDescriptor.pipe()
   let err: (readEnd: FileDescriptor, writeEnd: FileDescriptor) = try FileDescriptor.pipe()
   let status: Int32 = await Runner.run(
-    command: command, cwd: cwd, config: Config.defaults, cacheRoot: cache.path, timeout: .seconds(10),
+    command: command, cwd: cwd, config: config, cacheRoot: cache.path, timeout: .seconds(10),
     afterRun: { (_: SlotLayout, _: Config) in }, stdout: out.writeEnd, stderr: err.writeEnd,
     mirrored: { (s: MirrorStats) in stats.items.append(s) })
   try out.writeEnd.close()
@@ -41,6 +41,12 @@ private func run(
     try? err.readEnd.close()
   }
   return Captured(status: status, out: try readAll(out.readEnd), err: try readAll(err.readEnd))
+}
+
+private func write(_ path: FilePath, _ text: String) throws {
+  let fd: FileDescriptor = try FileDescriptor.open(
+    path, .writeOnly, options: [.create, .truncate], permissions: [.ownerReadWrite])
+  try fd.closeAfter { _ = try fd.writeAll(text.utf8) }
 }
 
 private func slot0(_ repo: TempRepo, _ cache: TempDir) -> SlotPaths {
@@ -318,6 +324,45 @@ private func leasedCheck(_ slot: SlotPaths) throws -> BusyState? {
     #expect(writers.count == 1)
     #expect(try OwnerRecord.read(from: slot.owner)?.escaped == true)
     #expect(try leasedCheck(slot) != .free)
+  }
+
+  /// `--skip-build` / `test-without-building` run whatever the slot last built, so they run only when that was
+  /// this tree with the same sources.
+  @Test func skipBuildAfterAnotherTreeBuiltIsRefused() async throws {
+    let repo: TempRepo = try await TempRepo()
+    let a: FilePath = try await repo.addWorktree(name: "agent-a")
+    let b: FilePath = try await repo.addWorktree(name: "agent-b")
+    try write(a.appending("x.swift"), "let x = 1\n")
+    try write(b.appending("x.swift"), "let x = 2\n")
+    let cache: TempDir = try TempDir()
+    let one: Config = { var c: Config = Config.defaults; c.slotCount = 1; return c }()
+    #expect(try await run(["/usr/bin/true"], cwd: a, cache: cache, config: one).status == 0)
+    #expect(try await run(["/usr/bin/true"], cwd: b, cache: cache, config: one).status == 0)
+    let skip: [String] = ["/bin/sh", "-c", "echo ran", "swift", "test", "--skip-build"]
+    let refused: Captured = try await run(skip, cwd: a, cache: cache, config: one)
+    #expect(refused.status == 69)
+    #expect(refused.out.isEmpty)
+    #expect(refused.err.contains("--skip-build"))
+    let xc: Captured = try await run(["/bin/sh", "-c", "echo ran", "xcodebuild", "test-without-building"], cwd: b, cache: cache, config: one)
+    #expect(xc.status == 69)
+  }
+
+  @Test func skipBuildWithUnchangedSourcesRuns() async throws {
+    let repo: TempRepo = try await TempRepo()
+    let a: FilePath = try await repo.addWorktree(name: "agent-a")
+    try write(a.appending("x.swift"), "let x = 1\n")
+    let cache: TempDir = try TempDir()
+    let skip: [String] = ["/bin/sh", "-c", "echo ran", "swift", "test", "--skip-build"]
+    #expect(try await run(["/usr/bin/true"], cwd: a, cache: cache).status == 0)
+    #expect(try await run(skip, cwd: a, cache: cache).out == "ran\n")
+    #expect(try await run(skip, cwd: a, cache: cache).status == 0)
+
+    // An edit is mirrored by the refused run, so the next skip-build must still be refused until a build runs.
+    try write(a.appending("x.swift"), "let x = 3\n")
+    #expect(try await run(skip, cwd: a, cache: cache).status == 69)
+    #expect(try await run(skip, cwd: a, cache: cache).status == 69)
+    #expect(try await run(["/usr/bin/true"], cwd: a, cache: cache).status == 0)
+    #expect(try await run(skip, cwd: a, cache: cache).status == 0)
   }
 
   @Test func untrackedNestedRepositoryIsSkipped() async throws {

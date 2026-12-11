@@ -16,6 +16,14 @@ private let forwardedSignals: [Int32] = [SIGINT, SIGTERM, SIGHUP]
 nonisolated(unsafe) private var slotRunActive: Bool = false
 private let slotRunQueue: DispatchQueue = DispatchQueue(label: "roost.slot-run")
 
+/// A build-skipping command would run artifacts that do not match this tree's sources: exits 69.
+private struct SkipBuildRefused: Error, CustomStringConvertible {
+  let slot: Int
+  var description: String {
+    "slot-\(slot) was last built from another tree or the sources changed; run without --skip-build / test-without-building"
+  }
+}
+
 private struct RunnerError: Error, CustomStringConvertible {
   let description: String
   /// The build could not be started (for example, command not found): exits 127 like a shell.
@@ -72,6 +80,9 @@ public enum Runner {
     } catch AcquireError.timedOut {
       say("roost: timed out waiting for a free slot", to: stderr)
       return 75
+    } catch let error as SkipBuildRefused {
+      say("roost: \(error)", to: stderr)
+      return 69
     } catch let error as RunnerError where error.spawnFailed {
       say("roost: \(error)", to: stderr)
       return 127
@@ -113,17 +124,26 @@ public enum Runner {
       runner: runner, group: nil, sourceRoot: tree.root.string, command: command, startedAt: Int(time(nil)))
     try owner.write(to: slot.owner)
     let slotRoot: FilePath = realPath(slot.root).appending("tree")
+    let last: LastUse? = (try? LastUse.read(from: slot.last)) ?? nil
     do {
       try await ensureTree(slot, source: source, head: head)
       let slotGit: Git = Git(slotRoot)
       let slotHead: String? = try await slotGit.head()
       let tracked: Set<String> = Set(try await source.trackedAt(slotHead ?? head))
-      mirrored(
-        try Mirror.sync(
-          sourceRoot: tree.root, slotTree: slotRoot, inputs: try await source.inputs(), trackedAtSlotHead: tracked,
-          manifest: slot.manifest))
+      let stats: MirrorStats = try Mirror.sync(
+        sourceRoot: tree.root, slotTree: slotRoot, inputs: try await source.inputs(), trackedAtSlotHead: tracked,
+        manifest: slot.manifest)
+      mirrored(stats)
       // After the mirror: until it completes, the old HEAD is the only record of paths only it tracked.
       if slotHead != head { try await slotGit.resetMixed(to: head) }
+      if skipsBuild(command) {
+        let unchanged: Bool = slotHead == head && stats.written == 0 && stats.deleted == 0 && stats.modeChanged == 0
+        guard unchanged, let last, last.sourceRoot == tree.root.string, !last.unbuilt else {
+          try? LastUse(sourceRoot: tree.root.string, head: head, usedAt: Int(time(nil)), unbuilt: true)
+            .write(to: slot.last)
+          throw SkipBuildRefused(slot: slot.index)
+        }
+      }
     } catch {
       // Every git above has exited, but a hook may have left a writer behind.
       releaseOwner(&owner, slot: slot, tree: slotRoot)
@@ -258,6 +278,11 @@ public enum Runner {
       owner.escaped = true
       try? owner.write(to: slot.owner)
     }
+  }
+
+  /// `swift test|run|build --skip-build` and `xcodebuild test-without-building` run what the slot last built.
+  private static func skipsBuild(_ command: [String]) -> Bool {
+    command.contains("--skip-build") || command.contains("test-without-building")
   }
 
   private static func drain(_ group: ProcessIdentity?) {

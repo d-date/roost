@@ -22,6 +22,10 @@ Flags before `--` control `roost run` itself:
 - `--slot-count N` — override the number of slots (default from config, usually 3)
 - `--timeout S` — exit with status 75 if no slot is free after S seconds
 
+## Skipping the build
+
+`--skip-build` and `test-without-building` run whatever the slot last built. `roost run` allows them only when the slot last built your worktree and no source changed since. Otherwise it exits 69 with a message; run the normal build (`swift test`, `xcodebuild test`) instead.
+
 ## When a build waits
 
 If every slot is busy, `roost run` prints one line naming every holder and retries once per second. To see what each slot is doing:

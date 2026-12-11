@@ -80,7 +80,20 @@ roost() { HOME=$fake_home "$ROOST" "$@"; }
 
 name=acceptance-$(date +%Y%m%d%H%M%S)
 agent=$repo/.claude/worktrees/$name-agent
-scratch=$repo/.claude/worktrees/$name-scratch
+# Short so that padding can reach the slot tree length: in fixture mode `$name-scratch` is 7 bytes longer than it.
+scratch=$repo/.claude/worktrees/${name#acceptance-}-scratch
+# The slot tree is <resolved cache root>/<repo basename>-<6 hex>/slot-0/tree (RepoKey). Paths linked into products
+# (LC_RPATH) shift section offsets when their lengths differ, so the scratch name is padded to the same length.
+caches=$(cd "$fake_home/Library/Caches" && pwd -P)
+repo_base=${repo##*/}
+# "/roost/" is 7 bytes, "-<6 hex>" 7, "/slot-0/tree" 12.
+slot_tree_len=$((${#caches} + 7 + ${#repo_base} + 7 + 12))
+pad=$((slot_tree_len - ${#scratch}))
+if [ "$pad" -lt 0 ]; then
+  echo "scratch path $scratch is longer than the slot tree path ($slot_tree_len bytes); use a shorter repo path or a longer OUT" >&2
+  exit 1
+fi
+scratch=$scratch$(printf '%*s' "$pad" '' | tr ' ' x)
 git -C "$repo" worktree add -q --detach "$agent" "$T1"
 git -C "$repo" worktree add -q --detach "$scratch" "$T1"
 trap 'git -C "$repo" worktree remove --force "$agent"; git -C "$repo" worktree remove --force "$scratch"' EXIT
@@ -209,6 +222,7 @@ for step in build:T1 rebuild:T1 edit:edit delete:delete switch:T2 back:T1; do
     seconds=$(($(date +%s) - start))
     bytes=$(cd "$agent" && roost status --json | jq '[.[].bytes] | add')
     tree=$(cd "$cache_root"/*/slot-0/tree && pwd -P)
+    [ ${#tree} -eq ${#scratch} ] || { echo "slot tree $tree and scratch $scratch differ in length" >&2; exit 1; }
     if [ "$tool" = xc ] && [ -z "$slot_dd" ]; then
       slot_dd=$(derived_data "$tree" "$(echo "$cache_root"/*/slot-0/tree)")
       echo "$slot_dd" > "$OUT/slot-DerivedData.txt"

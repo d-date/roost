@@ -380,4 +380,33 @@ extension CLITests {
     // `tr` upper-cases what it read; the terminal's own echo is lower case.
     #expect(String(decoding: output, as: UTF8.self).contains("HELLO"))
   }
+
+  /// A prompt without a newline reaches the terminal while the build waits for input.
+  @Test func promptShowsBeforeInput() async throws {
+    let box: Sandbox = try await Sandbox()
+    let master: Int32 = posix_openpt(O_RDWR | O_NOCTTY)
+    #expect(master >= 0)
+    defer { _ = close(master) }
+    #expect(grantpt(master) == 0 && unlockpt(master) == 0)
+    let pid: pid_t = try spawnOnTerminal(
+      ["run", "--slot-count", "1", "--", "/bin/sh", "-c", "printf 'Continue? '; read a; echo \"got $a\""],
+      slave: String(cString: ptsname(master)), cwd: box.worktree, home: box.home)
+    defer {
+      _ = kill(-pid, SIGKILL)
+      var status: Int32 = 0
+      _ = waitpid(pid, &status, 0)
+      for left in ProcessProbe.pids(withCwdUnder: realPath(box.layout.slot(0).tree).string) { kill(left, SIGKILL) }
+    }
+    var output: [UInt8] = []
+    var chunk: [UInt8] = [UInt8](repeating: 0, count: 4096)
+    let deadline: ContinuousClock.Instant = ContinuousClock.now + .seconds(15)
+    while ContinuousClock.now < deadline && !String(decoding: output, as: UTF8.self).contains("Continue? ") {
+      var fds: [pollfd] = [pollfd(fd: master, events: Int16(POLLIN), revents: 0)]
+      if poll(&fds, 1, 100) > 0 {
+        let n: Int = read(master, &chunk, chunk.count)
+        if n > 0 { output += chunk[..<n] }
+      }
+    }
+    #expect(String(decoding: output, as: UTF8.self).contains("Continue? "))
+  }
 }

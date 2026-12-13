@@ -14,15 +14,11 @@ import Testing
     #expect(String(decoding: out, as: UTF8.self) == "x /w/ä b.swift")
 }
 
-@Test func longLineIsFlushedAtLimit() {
-    var r = OutputRewriter(slotRoot: "/c/s/tree", sourceRoot: "/w", maxLineBytes: 16)
+@Test func longLineWithoutAMatchIsNotHeld() {
+    var r = OutputRewriter(slotRoot: "/c/s/tree", sourceRoot: "/w")
     let input: [UInt8] = Array(repeating: UInt8(ascii: "="), count: 40)
-    // Holds back slotRoot.count - 1 bytes that could start a match.
-    let fed: [UInt8] = r.feed(input)
-    let tail: [UInt8] = r.finish()
-    #expect(fed.count == 32)
-    #expect(tail.count == 8)
-    #expect(fed + tail == input)
+    #expect(r.feed(input) == input)
+    #expect(r.finish().isEmpty)
 }
 
 @Test(arguments: [
@@ -30,7 +26,33 @@ import Testing
     ("==================== /c/s/treeX=======", "==================== /c/s/treeX======="),
 ])
 func forcedFlushDoesNotCutAMatch(_ input: String, _ expected: String) {
-    var r = OutputRewriter(slotRoot: "/c/s/tree", sourceRoot: "/w", maxLineBytes: 16)
+    var r = OutputRewriter(slotRoot: "/c/s/tree", sourceRoot: "/w")
     let out: [UInt8] = r.feed(Array(input.utf8)) + r.finish()
     #expect(String(decoding: out, as: UTF8.self) == expected)
+    // Fed one byte at a time, every split point is a feed boundary.
+    var bytewise = OutputRewriter(slotRoot: "/c/s/tree", sourceRoot: "/w")
+    var split: [UInt8] = []
+    for b in input.utf8 { split += bytewise.feed([b]) }
+    split += bytewise.finish()
+    #expect(String(decoding: split, as: UTF8.self) == expected)
+}
+
+@Test func promptWithoutNewlineIsEmittedAtOnce() {
+    var r = OutputRewriter(slotRoot: "/c/s/tree", sourceRoot: "/w")
+    #expect(String(decoding: r.feed(Array("Continue? ".utf8)), as: UTF8.self) == "Continue? ")
+    #expect(r.finish().isEmpty)
+}
+
+@Test func slotPathSplitAcrossFeedsIsRewritten() {
+    var r = OutputRewriter(slotRoot: "/c/s/tree", sourceRoot: "/w")
+    #expect(String(decoding: r.feed(Array("at /c/s".utf8)), as: UTF8.self) == "at ")
+    #expect(String(decoding: r.feed(Array("/tree".utf8)), as: UTF8.self) == "")
+    #expect(String(decoding: r.feed(Array(": ok".utf8)), as: UTF8.self) == "/w: ok")
+}
+
+@Test(arguments: [("/c/s/tr", "ap"), ("/c/s/tree", "X")])
+func heldPrefixIsReleasedUnchangedWhenNotAMatch(_ first: String, _ second: String) {
+    var r = OutputRewriter(slotRoot: "/c/s/tree", sourceRoot: "/w")
+    #expect(String(decoding: r.feed(Array(("x " + first).utf8)), as: UTF8.self) == "x ")
+    #expect(String(decoding: r.feed(Array(second.utf8)), as: UTF8.self) == first + second)
 }

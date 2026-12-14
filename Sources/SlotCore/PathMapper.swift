@@ -74,10 +74,15 @@ public struct PathMapper: Sendable {
             let absolute: String = lexicalNormalize(callerCwd + "/" + path)
             return absolute == sourceRoot || absolute.hasPrefix(sourceRoot + "/") ? nil : absolute
         }
+        guard path.hasPrefix("/") else { return mapUnderSource(path) }
+        // `<source>/../b` starts with the source root but leaves it; only the resolved path says where it lands.
+        // One that stays outside passes through as written, and the kernel resolves it the same way.
+        if path.split(separator: "/").contains("..") {
+            return mapUnderSource(physical(path))
+        }
         if let mapped = mapUnderSource(path) {
             return mapped
         }
-        guard path.hasPrefix("/") else { return nil }
         let resolved: String = physical(path)
         return resolved == path ? nil : mapUnderSource(resolved)
     }

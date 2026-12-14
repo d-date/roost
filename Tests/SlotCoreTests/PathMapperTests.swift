@@ -39,3 +39,11 @@ private let m = PathMapper(
     #expect(linked.mapArguments(["/t/a/P.xcodeproj", "--scratch-path=/t/a/.b", "/t/b", "-resultBundlePath", "/t/a/r"])
             == ["/c/slot-1/tree/P.xcodeproj", "--scratch-path=/c/slot-1/tree/.b", "/t/b", "-resultBundlePath", "/t/a/r"])
 }
+
+@Test func absolutePathClimbingOutOfSourceIsNotMapped() {
+    let resolving = PathMapper(
+        sourceRoot: "/r/a", slotRoot: "/c/slot-1/tree", callerCwd: "/r/a",
+        physical: { PathMapper(sourceRoot: "", slotRoot: "", callerCwd: "").lexicalNormalize($0) })
+    #expect(resolving.mapArguments(["/r/a/../b", "--package-path=/r/a/x/../../b", "/r/a/x/../y"])
+            == ["/r/a/../b", "--package-path=/r/a/x/../../b", "/c/slot-1/tree/y"])
+}

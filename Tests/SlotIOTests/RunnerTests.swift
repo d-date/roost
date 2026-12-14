@@ -300,6 +300,17 @@ private func leasedCheck(_ slot: SlotPaths) throws -> BusyState? {
     #expect(access(slot0(repo, cache).tree.appending("new.txt").string, F_OK) == 0)
   }
 
+  @Test func absoluteArgumentWithDotDotIsMappedByWhereItLands() async throws {
+    let repo: TempRepo = try await TempRepo()
+    let wt: FilePath = try await repo.addWorktree(name: "agent-1")
+    let cache: TempDir = try TempDir()
+    let r: Captured = try await run(
+      ["/usr/bin/touch", wt.string + "/../agent-1/in.txt", wt.string + "/../out.txt"], cwd: wt, cache: cache)
+    #expect(r.status == 0, "\(r.err)")
+    #expect(access(slot0(repo, cache).tree.appending("in.txt").string, F_OK) == 0)
+    #expect(access(wt.removingLastComponent().appending("out.txt").string, F_OK) == 0)
+  }
+
   @Test func emptyCallerDirectoryIsCreatedInSlot() async throws {
     let repo: TempRepo = try await TempRepo()
     let wt: FilePath = try await repo.addWorktree(name: "agent-1")

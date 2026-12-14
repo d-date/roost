@@ -78,7 +78,7 @@ enum Mirror {
       }
     }
 
-    for path in old.union(trackedAtSlotHead).subtracting(present) {
+    for path in old.union(trackedAtSlotHead).subtracting(present) where !path.hasSuffix("/") {
       let (parent, name): (String, String) = split(path)
       guard let slotDir: Dir = try existingDir(slot, parent) else { continue }
       // A directory here was not written by the mirror: it is a present input's ancestor

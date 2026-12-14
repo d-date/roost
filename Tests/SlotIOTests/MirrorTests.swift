@@ -219,3 +219,13 @@ extension String {
   #expect(try Dir.open(f.slot.path).readLink("in") == "sub/x")
   #expect(try f.sync(["sub/x", "sub/up", "in"]).unchanged == 3)
 }
+
+@Test func nestedRepositoryMarkerInManifestIsSkippedByCleanup() throws {
+  let f = Fixture()
+  try put(f.source, "a", "a")
+  try put(f.slot, "nested/x", "kept")
+  try Manifest.write(["nested/"], to: f.manifest)
+  let stats = try f.sync(["a"])
+  #expect(try read(f.slot, "nested/x") == "kept")
+  #expect(stats.deleted == 0)
+}

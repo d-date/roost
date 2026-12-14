@@ -31,3 +31,11 @@ private let m = PathMapper(
     #expect(m.mapArguments(["--package-path", "../../b", "--package-path=../../../x", "..", "../Pkg", "../b/../.."])
             == ["--package-path", "/r/.claude/worktrees/b", "--package-path=/r/.claude/x", "..", "../Pkg", "/r/.claude/worktrees"])
 }
+
+@Test func absolutePathIsMatchedOnceResolved() {
+    let linked = PathMapper(
+        sourceRoot: "/private/t/a", slotRoot: "/c/slot-1/tree", callerCwd: "/private/t/a",
+        physical: { $0.hasPrefix("/t/") ? "/private" + $0 : $0 })
+    #expect(linked.mapArguments(["/t/a/P.xcodeproj", "--scratch-path=/t/a/.b", "/t/b", "-resultBundlePath", "/t/a/r"])
+            == ["/c/slot-1/tree/P.xcodeproj", "--scratch-path=/c/slot-1/tree/.b", "/t/b", "-resultBundlePath", "/t/a/r"])
+}

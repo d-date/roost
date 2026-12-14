@@ -55,3 +55,15 @@ func realPath(_ path: FilePath) -> FilePath {
         }
     }
 }
+
+/// `realPath` of the longest existing prefix of `path` with the rest appended, so a path the build has yet to
+/// create still resolves through the symlinks above it.
+@Sendable func physicalPath(_ path: String) -> String {
+    var head: FilePath = FilePath(path)
+    var rest: [FilePath.Component] = []
+    while access(head.string, F_OK) != 0, let last: FilePath.Component = head.lastComponent {
+        rest.insert(last, at: 0)
+        head.removeLastComponent()
+    }
+    return realPath(head).appending(rest).string
+}

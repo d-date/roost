@@ -2,15 +2,22 @@ public struct PathMapper: Sendable {
     let sourceRoot: String
     let slotRoot: String
     let callerCwd: String
+    let physical: @Sendable (String) -> String
 
     static let outputFlags: Set<String> = [
         "-resultBundlePath", "-archivePath", "-exportPath", "-testProductsPath"
     ]
 
-    public init(sourceRoot: String, slotRoot: String, callerCwd: String) {
+    /// `physical` resolves symlinks in an absolute path; `sourceRoot` and `callerCwd` are already physical, so an
+    /// argument written through a symlinked directory (`/tmp`, a linked `~/code`) only matches once resolved.
+    public init(
+        sourceRoot: String, slotRoot: String, callerCwd: String,
+        physical: @escaping @Sendable (String) -> String = { $0 }
+    ) {
         self.sourceRoot = sourceRoot
         self.slotRoot = slotRoot
         self.callerCwd = callerCwd
+        self.physical = physical
     }
 
     public func mapCwd(_ cwd: String) -> String {
@@ -67,6 +74,15 @@ public struct PathMapper: Sendable {
             let absolute: String = lexicalNormalize(callerCwd + "/" + path)
             return absolute == sourceRoot || absolute.hasPrefix(sourceRoot + "/") ? nil : absolute
         }
+        if let mapped = mapUnderSource(path) {
+            return mapped
+        }
+        guard path.hasPrefix("/") else { return nil }
+        let resolved: String = physical(path)
+        return resolved == path ? nil : mapUnderSource(resolved)
+    }
+
+    private func mapUnderSource(_ path: String) -> String? {
         if path == sourceRoot {
             return slotRoot
         }

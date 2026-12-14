@@ -287,6 +287,19 @@ private func leasedCheck(_ slot: SlotPaths) throws -> BusyState? {
     #expect(try cache.list().isEmpty)
   }
 
+  @Test func argumentThroughSymlinkedPathIsMappedIntoSlot() async throws {
+    let repo: TempRepo = try await TempRepo()
+    let wt: FilePath = try await repo.addWorktree(name: "agent-1")
+    let cache: TempDir = try TempDir()
+    let links: TempDir = try TempDir()
+    try links.symlink("wt", to: wt.string)
+    let logical: String = links.path.appending("wt/new.txt").string
+    let r: Captured = try await run(["/usr/bin/touch", logical], cwd: wt, cache: cache)
+    #expect(r.status == 0)
+    #expect(access(wt.appending("new.txt").string, F_OK) != 0)
+    #expect(access(slot0(repo, cache).tree.appending("new.txt").string, F_OK) == 0)
+  }
+
   @Test func emptyCallerDirectoryIsCreatedInSlot() async throws {
     let repo: TempRepo = try await TempRepo()
     let wt: FilePath = try await repo.addWorktree(name: "agent-1")

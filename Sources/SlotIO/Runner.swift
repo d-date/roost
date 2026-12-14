@@ -337,10 +337,10 @@ public enum Runner {
 }
 
 /// Makes `pgid` the foreground group of the controlling terminal `tty`, if its foreground group is ours (an
-/// interactive `roost run`); otherwise changes nothing. A build in its own group would otherwise get SIGTTIN on
-/// reading the terminal. Returns whether the terminal was handed over.
+/// interactive `roost run`) and holds no pipeline sibling (`| less`) that would lose it; otherwise changes nothing.
+/// A build in its own group would otherwise get SIGTTIN on reading the terminal. Returns whether it was handed over.
 private func handTerminal(to pgid: pid_t, tty: CInt) -> Bool {
-  guard tty >= 0, tcgetpgrp(tty) == getpgrp() else { return false }
+  guard tty >= 0, tcgetpgrp(tty) == getpgrp(), ProcessProbe.groupHoldsOnlyAncestors() else { return false }
   return withoutTTOU { tcsetpgrp(tty, pgid) == 0 }
 }
 

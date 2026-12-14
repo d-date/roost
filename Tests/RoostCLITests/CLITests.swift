@@ -453,4 +453,21 @@ extension CLITests {
     #expect(r.exited && r.status == 0)
     #expect(r.output.contains("got hi"))
   }
+
+  /// A pipeline sibling of roost (`roost run … | less`) keeps the terminal: handing it to the build would make
+  /// the sibling a background group that stops, or fails, on reading it.
+  @Test func pipelineSiblingKeepsTheTerminal() async throws {
+    let box: Sandbox = try await Sandbox()
+    let master: Int32 = posix_openpt(O_RDWR | O_NOCTTY)
+    defer { _ = close(master) }
+    #expect(master >= 0 && grantpt(master) == 0 && unlockpt(master) == 0)
+    let pid: pid_t = try spawnOnTerminal(
+      ["run", "--slot-count", "1", "--", "/bin/sleep", "1"], slave: String(cString: ptsname(master)),
+      cwd: box.worktree, home: box.home,
+      script: "\"$0\" \"$@\" | /bin/sh -c 'sleep 0.5; read x </dev/tty; echo \"sib $x\"'; exit $?")
+    _ = "hi\n".withCString { (s: UnsafePointer<CChar>) -> Int in write(master, s, 3) }
+    let r: (output: String, status: Int32, exited: Bool) = readUntilExit(master, pid: pid, box: box)
+    #expect(r.exited && r.status == 0)
+    #expect(r.output.contains("sib hi"))
+  }
 }

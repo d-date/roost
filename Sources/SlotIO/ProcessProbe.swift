@@ -32,20 +32,38 @@ enum ProcessProbe {
   /// Whether any live (non-zombie) process has process group `pgid`.
   /// A failed query answers true, so an error never frees a slot.
   static func groupHasMembers(_ pgid: pid_t) -> Bool {
+    members(ofGroup: pgid).map { (m: [kinfo_proc]) -> Bool in !m.isEmpty } ?? true
+  }
+
+  /// Whether every other live member of this process's group is one of its ancestors (a shell or `make` waiting
+  /// on it), so no pipeline sibling shares the group. A failed query answers false.
+  static func groupHoldsOnlyAncestors() -> Bool {
+    guard let members: [kinfo_proc] = members(ofGroup: getpgrp()) else { return false }
+    var ancestors: Set<pid_t> = [getpid()]
+    var pid: pid_t = getpid()
+    while pid > 1, let info: kinfo_proc = kinfo(pid) {
+      pid = info.kp_eproc.e_ppid
+      ancestors.insert(pid)
+    }
+    return members.allSatisfy { (p: kinfo_proc) -> Bool in ancestors.contains(p.kp_proc.p_pid) }
+  }
+
+  /// Live (non-zombie) members of process group `pgid`, or nil when the query fails.
+  private static func members(ofGroup pgid: pid_t) -> [kinfo_proc]? {
     var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PGRP, pgid]
     let stride: Int = MemoryLayout<kinfo_proc>.stride
     for _ in 0..<4 {
       var size: Int = 0
-      guard sysctl(&mib, 4, nil, &size, nil, 0) == 0 else { return true }
+      guard sysctl(&mib, 4, nil, &size, nil, 0) == 0 else { return nil }
       var procs: [kinfo_proc] = [kinfo_proc](repeating: kinfo_proc(), count: size / stride + 8)
       size = procs.count * stride
       if sysctl(&mib, 4, &procs, &size, nil, 0) != 0 {
         if errno == ENOMEM { continue }
-        return true
+        return nil
       }
-      return procs.prefix(size / stride).contains { (p: kinfo_proc) -> Bool in Int32(p.kp_proc.p_stat) != SZOMB }
+      return procs.prefix(size / stride).filter { (p: kinfo_proc) -> Bool in Int32(p.kp_proc.p_stat) != SZOMB }
     }
-    return true
+    return nil
   }
 
   /// Pids whose current directory is `path` or below it. `path` must be resolved (no symlinks).

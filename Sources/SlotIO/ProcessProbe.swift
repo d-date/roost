@@ -35,19 +35,6 @@ enum ProcessProbe {
     members(ofGroup: pgid).map { (m: [kinfo_proc]) -> Bool in !m.isEmpty } ?? true
   }
 
-  /// Whether every other live member of this process's group is one of its ancestors (a shell or `make` waiting
-  /// on it), so no pipeline sibling shares the group. A failed query answers false.
-  static func groupHoldsOnlyAncestors() -> Bool {
-    guard let members: [kinfo_proc] = members(ofGroup: getpgrp()) else { return false }
-    var ancestors: Set<pid_t> = [getpid()]
-    var pid: pid_t = getpid()
-    while pid > 1, let info: kinfo_proc = kinfo(pid) {
-      pid = info.kp_eproc.e_ppid
-      ancestors.insert(pid)
-    }
-    return members.allSatisfy { (p: kinfo_proc) -> Bool in ancestors.contains(p.kp_proc.p_pid) }
-  }
-
   /// Whether this process's group is orphaned: no member has a parent in another group of the same session, so
   /// the kernel discards a stop signal sent to it. A failed query answers false.
   static func ownGroupIsOrphaned() -> Bool {

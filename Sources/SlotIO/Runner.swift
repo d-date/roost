@@ -129,7 +129,12 @@ public enum Runner {
           sourceRoot: tree.root, slotTree: slotRoot, inputs: try await source.inputs(), trackedAtSlotHead: tracked,
           manifest: slot.manifest))
       // After the mirror: until it completes, the old HEAD is the only record of paths only it tracked.
-      if slotHead != head { try await slotGit.resetMixed(to: head) }
+      if slotHead != head {
+        // The slot is leased and was free, so no git works in it: a lock here was left by a killed reset.
+        let admin: Dir = try Dir.open(try await slotGit.gitDir())
+        for lock in ["index.lock", "HEAD.lock"] { try? admin.remove(lock) }
+        try await slotGit.resetMixed(to: head)
+      }
     } catch {
       // Every git above has exited, but a hook may have left a writer behind.
       releaseOwner(&owner, slot: slot, tree: slotRoot)

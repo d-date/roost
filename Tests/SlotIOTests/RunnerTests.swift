@@ -391,6 +391,21 @@ private func leasedCheck(_ slot: SlotPaths) throws -> BusyState? {
     #expect(try cache.list().isEmpty)
   }
 
+  /// A reset SIGKILLed in the slot leaves its lock behind; no git can be working there once roost holds the
+  /// lease and the slot is free, so the next reset must not fail on it forever.
+  @Test(arguments: ["index.lock", "HEAD.lock"]) func staleGitLockInSlotIsCleared(lock: String) async throws {
+    let repo: TempRepo = try await TempRepo()
+    let wt: FilePath = try await repo.addWorktree(name: "agent-1")
+    let cache: TempDir = try TempDir()
+    #expect(try await run(["/usr/bin/true"], cwd: wt, cache: cache).status == 0)
+    let gitDir: FilePath = try await Git(realPath(slot0(repo, cache).tree)).gitDir()
+    try FileDescriptor.open(gitDir.appending(lock), .writeOnly, options: [.create], permissions: [.ownerReadWrite])
+      .close()
+    try await repo.git.run(["-C", wt.string, "commit", "-q", "--allow-empty", "-m", "two"])
+    let r: Captured = try await run(["/usr/bin/true"], cwd: wt, cache: cache)
+    #expect(r.status == 0, "\(r.err)")
+  }
+
   @Test func newCommitIsResetIntoSlotWithoutTouchingUnchangedFiles() async throws {
     let repo: TempRepo = try await TempRepo()
     let wt: FilePath = try await repo.addWorktree(name: "agent-1")

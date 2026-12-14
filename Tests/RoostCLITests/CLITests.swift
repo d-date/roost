@@ -438,7 +438,7 @@ private func readUntilExit(
 
 extension CLITests {
   /// The terminal is decided by the controlling terminal, not stdin: a build that opens /dev/tty while roost's
-  /// stdin is /dev/null must get the terminal instead of stopping on SIGTTIN unseen.
+  /// stdin is /dev/null (typed at a job-control shell) must get the terminal instead of stopping on SIGTTIN unseen.
   @Test func buildOpeningTheTerminalRunsWithStdinRedirected() async throws {
     let box: Sandbox = try await Sandbox()
     let master: Int32 = posix_openpt(O_RDWR | O_NOCTTY)
@@ -447,7 +447,7 @@ extension CLITests {
     let pid: pid_t = try spawnOnTerminal(
       ["run", "--slot-count", "1", "--", "/bin/sh", "-c", "read x </dev/tty; echo \"got $x\""],
       slave: String(cString: ptsname(master)), cwd: box.worktree, home: box.home,
-      script: "\"$0\" \"$@\" </dev/null; exit $?")
+      script: "set -m; \"$0\" \"$@\" </dev/null; exit $?")
     _ = "hi\n".withCString { (s: UnsafePointer<CChar>) -> Int in write(master, s, 3) }
     let r: (output: String, status: Int32, exited: Bool) = readUntilExit(master, pid: pid, box: box)
     #expect(r.exited && r.status == 0)
@@ -489,5 +489,26 @@ extension CLITests {
     _ = waitpid(pid, &status, 0)
     #expect(record?.group != nil)
     #expect(ended)
+  }
+
+  /// A script without job control that starts roost with `&` keeps its terminal: roost shares the script's group
+  /// with stdin /dev/null, and handing the terminal to the build would stop or fail the script's own reads.
+  @Test func backgroundedRunInAScriptLeavesTheTerminal() async throws {
+    let box: Sandbox = try await Sandbox()
+    let master: Int32 = posix_openpt(O_RDWR | O_NOCTTY)
+    defer { _ = close(master) }
+    #expect(master >= 0 && grantpt(master) == 0 && unlockpt(master) == 0)
+    let pid: pid_t = try spawnOnTerminal(
+      ["run", "--slot-count", "1", "--", "/bin/sleep", "2"], slave: String(cString: ptsname(master)),
+      cwd: box.worktree, home: box.home, script: "\"$0\" \"$@\" & read y; echo \"got=$y\"; wait")
+    let slot: SlotPaths = box.layout.slot(0)
+    for _ in 0..<500 where ((try? OwnerRecord.read(from: slot.owner)) ?? nil)?.group == nil {
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    try await Task.sleep(for: .milliseconds(300))
+    _ = "hi\n".withCString { (s: UnsafePointer<CChar>) -> Int in write(master, s, 3) }
+    let r: (output: String, status: Int32, exited: Bool) = readUntilExit(master, pid: pid, box: box)
+    #expect(r.exited)
+    #expect(r.output.contains("got=hi"))
   }
 }

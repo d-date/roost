@@ -151,7 +151,7 @@ public enum Runner {
 
     let mapper: PathMapper = PathMapper(
       sourceRoot: tree.root.string, slotRoot: slotRoot.string, callerCwd: tree.callerCwd.string,
-      physical: physicalPath)
+      physical: physicalPath, exists: { (path: String) -> Bool in access(path, F_OK) == 0 })
     let mapped: [String] = mapper.mapArguments(command)
     let mappedCwd: String = mapper.mapCwd(tree.callerCwd.string)
     // An empty or fully ignored caller directory is not an input, so the mirror never creates it.

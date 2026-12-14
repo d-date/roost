@@ -17,7 +17,8 @@ private let m = PathMapper(
     sourceRoot: "/r/.claude/worktrees/a",
     slotRoot: "/c/slot-1/tree",
     callerCwd: "/r/.claude/worktrees/a/iOS",
-    physical: resolver()
+    physical: resolver(),
+    exists: { (path: String) -> Bool in path == "/r/.claude/worktrees/a/iOS/sub" }
 )
 
 @Test func mapsCwdAndInputs() {
@@ -78,4 +79,9 @@ private let m = PathMapper(
     #expect(m.mapArguments(["-resultBundlePath", "link/../r.xcresult", "-archivePath=./x/../A.xcarchive"])
             == ["-resultBundlePath", "/r/.claude/worktrees/a/iOS/link/../r.xcresult",
                 "-archivePath=/r/.claude/worktrees/a/iOS/./x/../A.xcarchive"])
+}
+
+@Test func argumentWhoseFirstComponentIsNotADirectoryIsNotAClimbingPath() {
+    let args: [String] = ["-I../../x", "KEY=../../x", "-Xlinker", "-L../../lib", "missing/../../b"]
+    #expect(m.mapArguments(args) == args)
 }

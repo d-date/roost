@@ -323,6 +323,17 @@ private func leasedCheck(_ slot: SlotPaths) throws -> BusyState? {
     #expect(access(outside.path.appending("made.txt").string, F_OK) == 0)
   }
 
+  @Test func attachedFlagValueWithDotDotPassesThroughAndExistingDirectoryClimbs() async throws {
+    let repo: TempRepo = try await TempRepo()
+    let wt: FilePath = try await repo.addWorktree(name: "agent-1")
+    _ = try Dir.open(wt).descend(FilePath("sub"), create: true)
+    let cache: TempDir = try TempDir()
+    let r: Captured = try await run(
+      ["/bin/sh", "-c", "printf '%s\\n' \"$@\"", "sh", "-I../inc", "KEY=../inc", "sub/../../b"], cwd: wt, cache: cache)
+    #expect(r.status == 0, "\(r.err)")
+    #expect(r.out == "-I../inc\nKEY=../inc\n" + realPath(wt.removingLastComponent()).appending("b").string + "\n")
+  }
+
   @Test func emptyCallerDirectoryIsCreatedInSlot() async throws {
     let repo: TempRepo = try await TempRepo()
     let wt: FilePath = try await repo.addWorktree(name: "agent-1")

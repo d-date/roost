@@ -3,6 +3,7 @@ public struct PathMapper: Sendable {
     let slotRoot: String
     let callerCwd: String
     let physical: @Sendable (String) -> String
+    let exists: @Sendable (String) -> Bool
 
     static let outputFlags: Set<String> = [
         "-resultBundlePath", "-archivePath", "-exportPath", "-testProductsPath"
@@ -10,14 +11,17 @@ public struct PathMapper: Sendable {
 
     /// `physical` resolves symlinks in an absolute path; `sourceRoot` and `callerCwd` are already physical, so an
     /// argument written through a symlinked directory (`/tmp`, a linked `~/code`) only matches once resolved.
+    /// `exists` tells whether an absolute path exists.
     public init(
         sourceRoot: String, slotRoot: String, callerCwd: String,
-        physical: @escaping @Sendable (String) -> String = { $0 }
+        physical: @escaping @Sendable (String) -> String = { $0 },
+        exists: @escaping @Sendable (String) -> Bool = { (_: String) -> Bool in false }
     ) {
         self.sourceRoot = sourceRoot
         self.slotRoot = slotRoot
         self.callerCwd = callerCwd
         self.physical = physical
+        self.exists = exists
     }
 
     public func mapCwd(_ cwd: String) -> String {
@@ -69,10 +73,15 @@ public struct PathMapper: Sendable {
 
     // Maps a path that equals sourceRoot or starts with sourceRoot + "/". A relative path with `..` may climb out
     // of the source root, and through symlinks, so it is resolved from the caller's cwd: one that lands outside
-    // becomes that absolute path, one inside its slot path.
+    // becomes that absolute path, one inside its slot path. It counts as a path only when its first component is
+    // `.`, `..` or exists in the caller's cwd, so `-I../inc` or `KEY=../inc` passes through.
     func mapPath(_ path: String) -> String? {
-        let climbs: Bool = path.split(separator: "/").contains("..")
+        let components: [Substring] = path.split(separator: "/")
+        let climbs: Bool = components.contains("..")
         if climbs && !path.hasPrefix("/") {
+            guard let first: Substring = components.first,
+                first == "." || first == ".." || exists(callerCwd + "/" + first)
+            else { return nil }
             let resolved: String = physical(callerCwd + "/" + path)
             return mapUnderSource(resolved) ?? resolved
         }

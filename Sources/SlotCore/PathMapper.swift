@@ -60,8 +60,13 @@ public struct PathMapper: Sendable {
         return result
     }
 
-    // Maps a path that equals sourceRoot or starts with sourceRoot + "/"
+    // Maps a path that equals sourceRoot or starts with sourceRoot + "/". A relative path that climbs out of the
+    // source root would climb out of the slot instead, so it becomes the absolute path the caller meant.
     func mapPath(_ path: String) -> String? {
+        if path == ".." || path.hasPrefix("../") {
+            let absolute: String = lexicalNormalize(callerCwd + "/" + path)
+            return absolute == sourceRoot || absolute.hasPrefix(sourceRoot + "/") ? nil : absolute
+        }
         if path == sourceRoot {
             return slotRoot
         }

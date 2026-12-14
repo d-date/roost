@@ -26,3 +26,8 @@ private let m = PathMapper(
     let args: [String] = ["-DFOO=1", "--filter=A", "-warn-long-function-bodies=100", "--scratch-path=rel"]
     #expect(m.mapArguments(args) == args)
 }
+
+@Test func relativeArgumentLeavingSourceBecomesCallerAbsolute() {
+    #expect(m.mapArguments(["--package-path", "../../b", "--package-path=../../../x", "..", "../Pkg", "../b/../.."])
+            == ["--package-path", "/r/.claude/worktrees/b", "--package-path=/r/.claude/x", "..", "../Pkg", "/r/.claude/worktrees"])
+}

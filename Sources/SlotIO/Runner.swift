@@ -213,7 +213,9 @@ public enum Runner {
         let stopRead: CInt = stop.read
         async let pumped: Void = withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
           DispatchQueue.global().async {
-            pump(sources, rewriter: rewriter, stop: stopRead)
+            // Once the build's group has the terminal, these writes come from the background; with `stty tostop`
+            // they would stop roost on SIGTTOU. Dispatch's worker threads happen to start with it blocked.
+            withoutTTOU { pump(sources, rewriter: rewriter, stop: stopRead) }
             done.resume()
           }
         }
@@ -362,7 +364,7 @@ private func handTerminal(to pgid: pid_t, tty: CInt) -> Bool {
 
 private func takeTerminalBack(_ tty: CInt) { _ = withoutTTOU { tcsetpgrp(tty, getpgrp()) } }
 
-/// tcsetpgrp from a background group raises SIGTTOU unless it is blocked.
+/// tcsetpgrp, or a write with `tostop` set, from a background group raises SIGTTOU unless it is blocked.
 private func withoutTTOU<T>(_ body: () -> T) -> T {
   var block: sigset_t = sigset_t()
   var old: sigset_t = sigset_t()

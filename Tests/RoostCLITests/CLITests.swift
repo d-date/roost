@@ -294,7 +294,11 @@ private func spawnOnTerminal(
   var attr: posix_spawnattr_t? = nil
   posix_spawnattr_init(&attr)
   defer { posix_spawnattr_destroy(&attr) }
-  posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETSID))
+  // The test runner blocks signals and the mask is inherited; a terminal session starts with none blocked.
+  var none: sigset_t = sigset_t()
+  sigemptyset(&none)
+  posix_spawnattr_setsigmask(&attr, &none)
+  posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_SETSIGMASK))
   var actions: posix_spawn_file_actions_t? = nil
   posix_spawn_file_actions_init(&actions)
   defer { posix_spawn_file_actions_destroy(&actions) }
@@ -556,5 +560,26 @@ extension CLITests {
       }
     }
     #expect(access(realPath(box.layout.slot(0).tree).appending("marker").string, F_OK) == 0)
+  }
+}
+
+extension CLITests {
+  /// Once the build's group has the terminal, roost writes to it from the background: with `stty tostop` that must
+  /// not stop roost on SIGTTOU and leave the build blocked on a full pipe. It fails if the pump's thread has
+  /// SIGTTOU unblocked.
+  @Test func outputReachesTheTerminalWithTostop() async throws {
+    let box: Sandbox = try await Sandbox()
+    let master: Int32 = posix_openpt(O_RDWR | O_NOCTTY)
+    defer { _ = close(master) }
+    #expect(master >= 0 && grantpt(master) == 0 && unlockpt(master) == 0)
+    let pid: pid_t = try spawnOnTerminal(
+      ["run", "--slot-count", "1", "--", "/bin/sh", "-c", "sleep 0.3; echo mask=$(ps -o blocked= -p $$ | tr -d ' '); i=0; while [ $i -lt 3000 ]; do echo line$i; i=$((i+1)); done; echo DONE"],
+      slave: String(cString: ptsname(master)), cwd: box.worktree, home: box.home,
+      script: "stty tostop; set -m; \"$0\" \"$@\"; exit $?")
+    let r: (output: String, status: Int32, exited: Bool) = readUntilExit(master, pid: pid, box: box)
+    #expect(r.exited && r.status == 0)
+    #expect(r.output.contains("line2999") && r.output.contains("DONE"))
+    // The build still starts with nothing blocked.
+    #expect(r.output.contains("mask=0\r\n"))
   }
 }

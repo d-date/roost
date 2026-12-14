@@ -52,8 +52,8 @@ public struct PathMapper: Sendable {
             }
 
             // -flag=value with a value under the source root; anything else passes through
-            if let (flag, value) = splitFlagEquals(arg), let mapped = mapPath(value) {
-                result.append(flag + "=" + mapped)
+            if let (flag, value) = splitFlagEquals(arg) {
+                result.append(mapPath(value).map { (mapped: String) -> String in flag + "=" + mapped } ?? arg)
                 continue
             }
 
@@ -67,13 +67,14 @@ public struct PathMapper: Sendable {
         return result
     }
 
-    // Maps a path that equals sourceRoot or starts with sourceRoot + "/". A relative path that climbs out of the
-    // source root would climb out of the slot instead, so it becomes the absolute path the caller meant.
+    // Maps a path that equals sourceRoot or starts with sourceRoot + "/". A relative path with `..` may climb out
+    // of the source root, and through symlinks, so it is resolved from the caller's cwd: one that lands outside
+    // becomes that absolute path, one inside its slot path.
     func mapPath(_ path: String) -> String? {
         let climbs: Bool = path.split(separator: "/").contains("..")
         if climbs && !path.hasPrefix("/") {
-            let absolute: String = lexicalNormalize(callerCwd + "/" + path)
-            return absolute == sourceRoot || absolute.hasPrefix(sourceRoot + "/") ? nil : absolute
+            let resolved: String = physical(callerCwd + "/" + path)
+            return mapUnderSource(resolved) ?? resolved
         }
         guard path.hasPrefix("/") else { return mapUnderSource(path) }
         // `<source>/../b` starts with the source root but leaves it; only the resolved path says where it lands.

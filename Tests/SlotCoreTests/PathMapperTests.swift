@@ -1,10 +1,23 @@
 import Testing
 @testable import SlotCore
 
+/// Resolves `path` component by component as the kernel does, following the symlinks in `links`.
+private func resolver(_ links: [String: String] = [:]) -> @Sendable (String) -> String {
+    { (path: String) -> String in
+        var parts: [Substring] = []
+        for part in path.split(separator: "/") {
+            if part == ".." { _ = parts.popLast() } else if part != "." { parts.append(part) }
+            if let target: String = links["/" + parts.joined(separator: "/")] { parts = target.split(separator: "/") }
+        }
+        return "/" + parts.joined(separator: "/")
+    }
+}
+
 private let m = PathMapper(
     sourceRoot: "/r/.claude/worktrees/a",
     slotRoot: "/c/slot-1/tree",
-    callerCwd: "/r/.claude/worktrees/a/iOS"
+    callerCwd: "/r/.claude/worktrees/a/iOS",
+    physical: resolver()
 )
 
 @Test func mapsCwdAndInputs() {
@@ -29,7 +42,7 @@ private let m = PathMapper(
 
 @Test func relativeArgumentLeavingSourceBecomesCallerAbsolute() {
     #expect(m.mapArguments(["--package-path", "../../b", "--package-path=../../../x", "..", "../Pkg", "../b/../.."])
-            == ["--package-path", "/r/.claude/worktrees/b", "--package-path=/r/.claude/x", "..", "../Pkg", "/r/.claude/worktrees"])
+            == ["--package-path", "/r/.claude/worktrees/b", "--package-path=/r/.claude/x", "/c/slot-1/tree", "/c/slot-1/tree/Pkg", "/r/.claude/worktrees"])
 }
 
 @Test func absolutePathIsMatchedOnceResolved() {
@@ -51,4 +64,12 @@ private let m = PathMapper(
 @Test func relativeArgumentWithDotDotAfterItsStartLeavingSourceBecomesCallerAbsolute() {
     #expect(m.mapArguments(["--package-path", "./../../b", "--package-path=sub/../../../b"])
             == ["--package-path", "/r/.claude/worktrees/b", "--package-path=/r/.claude/worktrees/b"])
+}
+
+@Test func relativeArgumentThroughSymlinkIsMappedByWhereItResolves() {
+    let linked = PathMapper(
+        sourceRoot: "/r/.claude/worktrees/a", slotRoot: "/c/slot-1/tree", callerCwd: "/r/.claude/worktrees/a/iOS",
+        physical: resolver(["/r/.claude/worktrees/link": "/shared/nested", "/r/.claude/worktrees/in": "/r/.claude/worktrees/a/sub"]))
+    #expect(linked.mapArguments(["--package-path", "../../link/../Pkg", "../../in/x"])
+            == ["--package-path", "/shared/Pkg", "/c/slot-1/tree/sub/x"])
 }

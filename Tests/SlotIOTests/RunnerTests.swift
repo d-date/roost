@@ -311,6 +311,18 @@ private func leasedCheck(_ slot: SlotPaths) throws -> BusyState? {
     #expect(access(wt.removingLastComponent().appending("out.txt").string, F_OK) == 0)
   }
 
+  @Test func relativeArgumentThroughSymlinkLeavingSourceGoesWhereTheLinkLeads() async throws {
+    let repo: TempRepo = try await TempRepo()
+    let wt: FilePath = try await repo.addWorktree(name: "agent-1")
+    let outside: TempDir = try TempDir()
+    _ = try Dir.open(outside.path).descend(FilePath("nested"), create: true)
+    #expect(symlink(outside.path.appending("nested").string, wt.removingLastComponent().appending("link").string) == 0)
+    let cache: TempDir = try TempDir()
+    let r: Captured = try await run(["/usr/bin/touch", "../link/../made.txt"], cwd: wt, cache: cache)
+    #expect(r.status == 0, "\(r.err)")
+    #expect(access(outside.path.appending("made.txt").string, F_OK) == 0)
+  }
+
   @Test func emptyCallerDirectoryIsCreatedInSlot() async throws {
     let repo: TempRepo = try await TempRepo()
     let wt: FilePath = try await repo.addWorktree(name: "agent-1")

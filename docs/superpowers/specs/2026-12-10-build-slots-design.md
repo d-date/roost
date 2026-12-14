@@ -63,7 +63,7 @@ Prior art reviewed: worktrunk (Rust; CoW copy of ignored files, prune of integra
 
 - **Source tree**: the worktree the agent works in, e.g. `<repo>/.claude/worktrees/agent-abc`.
 - **Slot**: a fixed directory `~/Library/Caches/roost/<repo-key>/slot-<k>/` holding `tree/`, a git worktree of the same repository. Its absolute path never changes, so Xcode's DerivedData folder for it and SwiftPM's `tree/**/.build` are reused build after build. Slot directories are always reached by opening the cache root and descending through `<repo-key>` and `slot-<k>` with `O_NOFOLLOW`: if the cache root or any of those is a symlink, `run`, `status`, and `gc` fail with an error instead of following it, as slot creation does.
-- **repo-key**: the last path component of the main worktree plus a short hash of its absolute path, e.g. `example-app-1a2b3c`.
+- **repo-key**: the last path component of the main worktree, cut to its first 200 bytes on a character boundary so the key fits in a file name, plus a short hash of its absolute path, e.g. `example-app-1a2b3c`.
 
 ### Slot lifecycle
 

@@ -7,7 +7,13 @@ public enum RepoKey {
         // Zero-pad to 16 hex digits, then take the last 6 chars
         let padded = String(repeating: "0", count: max(0, 16 - hex.count)) + hex
         let suffix = String(padded.suffix(6))
-        return "\(basename)-\(suffix)"
+        // The key is a directory name: 200 bytes of basename plus the hash stays within NAME_MAX (255).
+        var name: String = ""
+        for character in basename {
+            guard name.utf8.count + character.utf8.count <= 200 else { break }
+            name.append(character)
+        }
+        return "\(name)-\(suffix)"
     }
 
     private static func fnv1a64(_ bytes: String.UTF8View) -> UInt64 {

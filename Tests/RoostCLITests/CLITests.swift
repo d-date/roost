@@ -511,4 +511,21 @@ extension CLITests {
     #expect(r.exited)
     #expect(r.output.contains("got=hi"))
   }
+
+  /// `echo | roost run …` at a job-control shell: roost is a job but not its group's leader (echo is), and its
+  /// stdin is a pipe; the build that opens /dev/tty still gets the terminal.
+  @Test func laterPipelineMemberOfAJobHandsTheTerminalOver() async throws {
+    let box: Sandbox = try await Sandbox()
+    let master: Int32 = posix_openpt(O_RDWR | O_NOCTTY)
+    defer { _ = close(master) }
+    #expect(master >= 0 && grantpt(master) == 0 && unlockpt(master) == 0)
+    let pid: pid_t = try spawnOnTerminal(
+      ["run", "--slot-count", "1", "--", "/bin/sh", "-c", "read x </dev/tty; echo \"got $x\""],
+      slave: String(cString: ptsname(master)), cwd: box.worktree, home: box.home,
+      script: "set -m; echo | \"$0\" \"$@\"; exit $?")
+    _ = "hi\n".withCString { (s: UnsafePointer<CChar>) -> Int in write(master, s, 3) }
+    let r: (output: String, status: Int32, exited: Bool) = readUntilExit(master, pid: pid, box: box)
+    #expect(r.exited && r.status == 0)
+    #expect(r.output.contains("got hi"))
+  }
 }

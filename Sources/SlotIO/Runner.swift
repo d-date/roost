@@ -341,11 +341,14 @@ public enum Runner {
 
 /// Makes `pgid` the foreground group of the controlling terminal `tty`, if its foreground group is ours (an
 /// interactive `roost run`); otherwise changes nothing. A build in its own group would otherwise get SIGTTIN on
-/// reading the terminal. Returns whether the terminal was handed over. Ours must also be roost's own job (a
-/// job-control shell made it the group leader) or have the terminal on stdin: a script without job control runs
-/// `roost run … &` in its own foreground group with stdin /dev/null, and keeps the terminal for itself.
+/// reading the terminal. Returns whether the terminal was handed over. Ours must also be a job of its own (a
+/// job-control shell put roost in a group other than its parent's, as leader or as `echo | roost run`) or have the
+/// terminal on stdin: a script without job control runs `roost run … &` in its own foreground group with stdin
+/// /dev/null, and keeps the terminal for itself.
 private func handTerminal(to pgid: pid_t, tty: CInt) -> Bool {
-  guard tty >= 0, tcgetpgrp(tty) == getpgrp(), getpgrp() == getpid() || isatty(0) != 0 else { return false }
+  guard tty >= 0, tcgetpgrp(tty) == getpgrp(), getpgrp() != getpgid(getppid()) || isatty(0) != 0 else {
+    return false
+  }
   return withoutTTOU { tcsetpgrp(tty, pgid) == 0 }
 }
 

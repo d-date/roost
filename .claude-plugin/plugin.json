@@ -1,0 +1,14 @@
+{
+  "name": "roost",
+  "displayName": "Roost",
+  "version": "0.1.0",
+  "description": "Cap Xcode and SwiftPM build-artifact disk usage for Claude Code agent worktrees by routing builds through a fixed set of reusable slot directories.",
+  "author": {
+    "name": "d-date",
+    "url": "https://github.com/d-date"
+  },
+  "homepage": "https://github.com/d-date/roost",
+  "repository": "https://github.com/d-date/roost",
+  "license": "MIT",
+  "keywords": ["swift", "xcode", "build", "worktree", "disk", "agents"]
+}

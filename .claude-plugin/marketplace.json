@@ -1,0 +1,15 @@
+{
+  "name": "roost",
+  "description": "Marketplace for the roost plugin.",
+  "owner": {
+    "name": "d-date",
+    "url": "https://github.com/d-date"
+  },
+  "plugins": [
+    {
+      "name": "roost",
+      "source": ".",
+      "description": "Cap Xcode and SwiftPM build-artifact disk usage for Claude Code agent worktrees."
+    }
+  ]
+}

@@ -470,4 +470,41 @@ extension CLITests {
     #expect(r.exited && r.status == 0)
     #expect(r.output.contains("sib hi"))
   }
+
+  /// roost left in the background by a shell that exited (its group orphaned, not foreground) can neither stop
+  /// itself nor hand the terminal over; a build stopped on reading it gets SIGHUP, as the kernel treats an orphaned
+  /// stopped group, instead of being continued into the same stop forever.
+  @Test func orphanedBackgroundRunEndsABuildStoppedOnTheTerminal() async throws {
+    let box: Sandbox = try await Sandbox()
+    let master: Int32 = posix_openpt(O_RDWR | O_NOCTTY)
+    defer { _ = close(master) }
+    #expect(master >= 0 && grantpt(master) == 0 && unlockpt(master) == 0)
+    // The inner job-control shell puts roost in a background group and exits; the session leader stays.
+    let pid: pid_t = try spawnOnTerminal(
+      ["run", "--slot-count", "1", "--", "/bin/sh", "-c", "read x </dev/tty"], slave: String(cString: ptsname(master)),
+      cwd: box.worktree, home: box.home, script: "sh -c 'set -m; \"$0\" \"$@\" &' \"$0\" \"$@\"; sleep 30")
+    let slot: SlotPaths = box.layout.slot(0)
+    var record: OwnerRecord? = nil
+    for _ in 0..<500 where record?.group == nil {
+      record = (try? OwnerRecord.read(from: slot.owner)) ?? nil
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    var ended: Bool = false
+    for _ in 0..<100 {
+      if let r: OwnerRecord = record, !r.runner.isAlive {
+        ended = true
+        break
+      }
+      try await Task.sleep(for: .milliseconds(100))
+    }
+    if let r: OwnerRecord = record {
+      _ = kill(r.runner.pid, SIGKILL)
+      if let g: ProcessIdentity = r.group { _ = kill(-g.pid, SIGKILL) }
+    }
+    _ = kill(-pid, SIGKILL)
+    var status: Int32 = 0
+    _ = waitpid(pid, &status, 0)
+    #expect(record?.group != nil)
+    #expect(ended)
+  }
 }

@@ -219,6 +219,9 @@ public enum Runner {
           if handed { takeTerminalBack(tty) }
           _ = kill(getpid(), SIGTSTP)
           handed = handTerminal(to: pid, tty: tty)
+          // Orphaned and without the terminal, roost cannot stop with the build, and a build stopped on reading the
+          // terminal would stop again at once; end it as the kernel ends an orphaned stopped group.
+          if !handed && ProcessProbe.ownGroupIsOrphaned() { _ = kill(-pid, SIGHUP) }
           _ = kill(-pid, SIGCONT)
         }
         Busy.terminate(leader)

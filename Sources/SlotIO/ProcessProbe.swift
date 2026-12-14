@@ -48,6 +48,17 @@ enum ProcessProbe {
     return members.allSatisfy { (p: kinfo_proc) -> Bool in ancestors.contains(p.kp_proc.p_pid) }
   }
 
+  /// Whether this process's group is orphaned: no member has a parent in another group of the same session, so
+  /// the kernel discards a stop signal sent to it. A failed query answers false.
+  static func ownGroupIsOrphaned() -> Bool {
+    let pgid: pid_t = getpgrp()
+    let session: pid_t = getsid(0)
+    guard let members: [kinfo_proc] = members(ofGroup: pgid) else { return false }
+    return !members.contains { (p: kinfo_proc) -> Bool in
+      getpgid(p.kp_eproc.e_ppid) != pgid && getsid(p.kp_eproc.e_ppid) == session
+    }
+  }
+
   /// Live (non-zombie) members of process group `pgid`, or nil when the query fails.
   private static func members(ofGroup pgid: pid_t) -> [kinfo_proc]? {
     var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PGRP, pgid]

@@ -334,6 +334,37 @@ private func leasedCheck(_ slot: SlotPaths) throws -> BusyState? {
     #expect(r.out == "-I../inc\nKEY=../inc\n" + realPath(wt.removingLastComponent()).appending("b").string + "\n")
   }
 
+  /// HEAD moving while the run waits for a slot: the slot is reset to the HEAD the build runs with, not the old one.
+  @Test func sourceHeadIsReadAfterWaitingForASlot() async throws {
+    let repo: TempRepo = try await TempRepo()
+    let wt: FilePath = try await repo.addWorktree(name: "agent-1")
+    let cache: TempDir = try TempDir()
+    let layout: SlotLayout = SlotLayout(cacheRoot: cache.path, repoKey: RepoKey.make(mainRoot: repo.root.string))
+    try layout.create(0)
+    var held: SlotLease? = try SlotLease(tryLocking: layout.slot(0))
+    let leased: Bool = held != nil
+    #expect(leased)
+    var config: Config = Config.defaults
+    config.slotCount = 1
+    let out: (readEnd: FileDescriptor, writeEnd: FileDescriptor) = try FileDescriptor.pipe()
+    let devNull: FileDescriptor = try FileDescriptor.open("/dev/null", .writeOnly)
+    defer {
+      try? out.readEnd.close()
+      try? devNull.close()
+    }
+    async let status: Int32 = Runner.run(
+      command: ["/usr/bin/git", "rev-parse", "HEAD"], cwd: wt, config: config, cacheRoot: cache.path,
+      timeout: .seconds(20), afterRun: { (_: SlotLayout, _: Config) in }, stdout: out.writeEnd, stderr: devNull,
+      mirrored: { (_: MirrorStats) in })
+    try await Task.sleep(for: .seconds(1))
+    try await repo.git.run(["-C", wt.string, "commit", "--allow-empty", "-m", "moved"])
+    let moved: String? = try await Git(wt).head()
+    held = nil
+    #expect(await status == 0)
+    try out.writeEnd.close()
+    #expect(try readAll(out.readEnd) == (moved ?? "") + "\n")
+  }
+
   @Test func emptyCallerDirectoryIsCreatedInSlot() async throws {
     let repo: TempRepo = try await TempRepo()
     let wt: FilePath = try await repo.addWorktree(name: "agent-1")

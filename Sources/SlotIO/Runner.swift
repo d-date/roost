@@ -73,8 +73,10 @@ public enum Runner {
       let lease: SlotLease = try await Acquire.lease(
         layout: layout, config: config, tree: tree, head: head, timeout: timeout,
         log: { (line: String) in say(line, to: stderr) })
+      // The wait may be long and HEAD may move meanwhile; the slot follows the HEAD the mirrored files belong to.
+      let current: String = try await Git(tree.root).head() ?? head
       status = try await runInSlot(
-        lease, tree: tree, head: head, command: command, stdout: stdout, stderr: stderr, mirrored: mirrored)
+        lease, tree: tree, head: current, command: command, stdout: stdout, stderr: stderr, mirrored: mirrored)
     } catch AcquireError.timedOut {
       say("roost: timed out waiting for a free slot", to: stderr)
       return 75

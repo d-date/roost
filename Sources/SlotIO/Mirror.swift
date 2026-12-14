@@ -60,17 +60,20 @@ enum Mirror {
       case .symlink:
         var target: String = try sourceDir.readLink(name)
         // A relative target that leaves the source would resolve beside the slot; aim it where the source's does.
-        // One that climbs above the root and comes back in (by the root's own name, or an outside symlink into
-        // it) would not find its way back into the slot either, so it is rewritten relative to the link.
+        // One that lands inside, but not where its text reads from the link (it climbs above the root and back in
+        // by the root's own name, or passes through a symlink, possibly one leading outside and back), may not
+        // find its way to the same file in the slot, so it is rewritten relative to the link.
         if !target.hasPrefix("/") {
           let resolved: String = physicalPath(physicalRoot + "/" + parent + "/" + target)
           if resolved != physicalRoot && !resolved.hasPrefix(physicalRoot + "/") {
             target = resolved
-          } else if climbsAboveRoot(target, from: parent) {
-            let below: Substring = resolved.dropFirst(physicalRoot.count).drop { (c: Character) -> Bool in c == "/" }
-            let up: [String] = Array(repeating: "..", count: parent.split(separator: "/").count)
-            target = (below.isEmpty ? up : up + [String(below)]).joined(separator: "/")
-            if target.isEmpty { target = "." }
+          } else {
+            let below: String = String(resolved.dropFirst(physicalRoot.count).drop { (c: Character) -> Bool in c == "/" })
+            if lexicalPath(target, from: parent) != below {
+              let up: [String] = Array(repeating: "..", count: parent.split(separator: "/").count)
+              target = (below.isEmpty ? up : up + [below]).joined(separator: "/")
+              if target.isEmpty { target = "." }
+            }
           }
         }
         let slotDir: Dir = try slot.descend(FilePath(parent), create: true)
@@ -107,14 +110,18 @@ enum Mirror {
     return stats
   }
 
-  /// Whether following `target` lexically from the directory `parent` (relative to the root) goes above the root.
-  private static func climbsAboveRoot(_ target: String, from parent: String) -> Bool {
-    var depth: Int = parent.split(separator: "/").count
+  /// Where `target` names, read as text from the directory `parent` (both relative to the root); nil when it goes
+  /// above the root.
+  private static func lexicalPath(_ target: String, from parent: String) -> String? {
+    var components: [Substring] = parent.split(separator: "/")
     for component in target.split(separator: "/") where component != "." {
-      depth += component == ".." ? -1 : 1
-      if depth < 0 { return true }
+      if component != ".." {
+        components.append(component)
+      } else if components.popLast() == nil {
+        return nil
+      }
     }
-    return false
+    return components.joined(separator: "/")
   }
 
   private static func split(_ path: String) -> (parent: String, name: String) {

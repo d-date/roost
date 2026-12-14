@@ -248,3 +248,19 @@ extension String {
   #expect(try slotSub.readLink("plain") == "../f.txt")
   #expect(try f.sync(inputs).unchanged == 4)
 }
+
+/// `in -> out/back/f.txt` has no `..`, but `out` leaves the source and `back` (outside) points at the source root:
+/// copied verbatim, the slot's `in` would read the live source through the rewritten absolute `out`.
+@Test func relativeSymlinkReenteringSourceThroughOutsideLinkGetsTargetBelowTheRoot() throws {
+  let f = Fixture()
+  let outside: TempDir = try TempDir()
+  try put(f.source, "f.txt", "hi")
+  try outside.symlink("back", to: realPath(f.source.path).string)
+  try f.source.symlink("out", to: "../" + outside.path.lastComponent!.string)
+  try f.source.symlink("in", to: "out/back/f.txt")
+  let inputs: [String] = ["f.txt", "out", "in"]
+  #expect(try f.sync(inputs).written == 3)
+  #expect(try Dir.open(f.slot.path).readLink("out") == realPath(outside.path).string)
+  #expect(try Dir.open(f.slot.path).readLink("in") == "f.txt")
+  #expect(try f.sync(inputs).unchanged == 3)
+}

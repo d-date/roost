@@ -308,6 +308,9 @@ public enum Runner {
     var open: [Bool] = [Bool](repeating: true, count: sources.count)
     var stopping: Bool = false
     var buffer: [UInt8] = [UInt8](repeating: 0, count: 64 * 1024)
+    // A closed destination (`| head`): the build gets SIGPIPE, as on writing to a closed pipe itself, and the
+    // rest of its output is drained and dropped so the usual group draining can run.
+    var broken: [Bool] = [Bool](repeating: false, count: sources.count)
     while open.contains(true) {
       var fds: [pollfd] = sources.indices.map { (i: Int) -> pollfd in
         pollfd(fd: open[i] ? sources[i].0 : -1, events: Int16(POLLIN), revents: 0)
@@ -324,11 +327,18 @@ public enum Runner {
           open[i] = false
           continue
         }
-        _ = try? sources[i].1.writeAll(rewriters[i].feed(buffer[..<n]))
+        let bytes: [UInt8] = rewriters[i].feed(buffer[..<n])
+        do {
+          if !broken[i] { try sources[i].1.writeAll(bytes) }
+        } catch let error as Errno where error == .brokenPipe {
+          let group: Int32 = forwardGroup
+          if !broken.contains(true) && group > 0 { _ = kill(-group, SIGPIPE) }
+          broken[i] = true
+        } catch {}
         if stopping { open[i] = false }
       }
     }
-    for i in sources.indices { _ = try? sources[i].1.writeAll(rewriters[i].finish()) }
+    for i in sources.indices where !broken[i] { _ = try? sources[i].1.writeAll(rewriters[i].finish()) }
   }
 
   private static func executable(_ name: String, cwd: String) -> Executable {
@@ -400,6 +410,13 @@ private func installForwarding() -> [(Int32, sigaction)] {
     action.sa_flags = SA_RESTART
     if sigaction(sig, &action, &old) == 0 { saved.append((sig, old)) }
   }
+  // A write to a closed stdout must fail with EPIPE, not kill roost before it drains the build's group. The build
+  // is spawned with default dispositions.
+  var ignore: sigaction = sigaction()
+  ignore.__sigaction_u.__sa_handler = SIG_IGN
+  sigemptyset(&ignore.sa_mask)
+  var old: sigaction = sigaction()
+  if sigaction(SIGPIPE, &ignore, &old) == 0 { saved.append((SIGPIPE, old)) }
   return saved
 }
 

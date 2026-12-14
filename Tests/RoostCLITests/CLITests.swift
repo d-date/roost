@@ -583,3 +583,25 @@ extension CLITests {
     #expect(r.output.contains("mask=0\r\n"))
   }
 }
+
+extension CLITests {
+  /// `roost run -- … | head`: the reader goes away, so roost must end the build as a broken pipe would and release
+  /// the slot, not die of SIGPIPE with the build still running in it.
+  @Test func closedStdoutEndsTheBuildAndReleasesTheSlot() async throws {
+    let box: Sandbox = try await Sandbox()
+    let out: (readEnd: FileDescriptor, writeEnd: FileDescriptor) = try FileDescriptor.pipe()
+    let status: TerminationStatus = try await Subprocess.run(
+      .path(.init(binary)), arguments: ["run", "--slot-count", "1", "--", "/bin/sh", "-c", "while :; do echo y; done"],
+      environment: box.environment, workingDirectory: .init(box.worktree.string), input: .none,
+      output: .fileDescriptor(.init(rawValue: out.writeEnd.rawValue), closeAfterSpawningProcess: true), error: .discarded
+    ) { (_: Execution<NoInput, FileDescriptorOutput, DiscardedOutput>) async throws -> Void in
+      var byte: UInt8 = 0
+      while Darwin.read(out.readEnd.rawValue, &byte, 1) == 1 && byte != UInt8(ascii: "\n") {}
+      try out.readEnd.close()
+    }.terminationStatus
+    #expect(status == .exited(128 + SIGPIPE))
+    let slot: SlotPaths = box.layout.slot(0)
+    #expect(try OwnerRecord.read(from: slot.owner) == nil)
+    #expect(ProcessProbe.pids(withCwdUnder: realPath(slot.tree).string).isEmpty)
+  }
+}

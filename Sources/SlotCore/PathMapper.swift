@@ -100,29 +100,10 @@ public struct PathMapper: Sendable {
         return nil
     }
 
-    // Resolves a relative path against a base, with lexical normalisation.
-    // Absolute paths are returned as-is.
+    // Makes a relative path absolute against a base without collapsing `.` or `..`: through a symlink, `..`
+    // leads where the kernel says, not to the lexical parent. Absolute paths are returned as-is.
     func resolveRelative(_ path: String, against base: String) -> String {
-        guard !path.hasPrefix("/") else { return path }
-        return lexicalNormalize(base + "/" + path)
-    }
-
-    // Lexically collapses . and .. without touching the filesystem
-    func lexicalNormalize(_ path: String) -> String {
-        var components: [String] = []
-        for segment in path.split(separator: "/", omittingEmptySubsequences: false) {
-            let s = String(segment)
-            if s == "." || s == "" {
-                continue
-            } else if s == ".." {
-                if !components.isEmpty {
-                    components.removeLast()
-                }
-            } else {
-                components.append(s)
-            }
-        }
-        return "/" + components.joined(separator: "/")
+        path.hasPrefix("/") ? path : base + "/" + path
     }
 
     private func splitFlagEquals(_ arg: String) -> (String, String)? {

@@ -56,7 +56,7 @@ private let m = PathMapper(
 @Test func absolutePathClimbingOutOfSourceIsNotMapped() {
     let resolving = PathMapper(
         sourceRoot: "/r/a", slotRoot: "/c/slot-1/tree", callerCwd: "/r/a",
-        physical: { PathMapper(sourceRoot: "", slotRoot: "", callerCwd: "").lexicalNormalize($0) })
+        physical: resolver())
     #expect(resolving.mapArguments(["/r/a/../b", "--package-path=/r/a/x/../../b", "/r/a/x/../y"])
             == ["/r/a/../b", "--package-path=/r/a/x/../../b", "/c/slot-1/tree/y"])
 }
@@ -72,4 +72,10 @@ private let m = PathMapper(
         physical: resolver(["/r/.claude/worktrees/link": "/shared/nested", "/r/.claude/worktrees/in": "/r/.claude/worktrees/a/sub"]))
     #expect(linked.mapArguments(["--package-path", "../../link/../Pkg", "../../in/x"])
             == ["--package-path", "/shared/Pkg", "/c/slot-1/tree/sub/x"])
+}
+
+@Test func outputFlagValueKeepsItsComponents() {
+    #expect(m.mapArguments(["-resultBundlePath", "link/../r.xcresult", "-archivePath=./x/../A.xcarchive"])
+            == ["-resultBundlePath", "/r/.claude/worktrees/a/iOS/link/../r.xcresult",
+                "-archivePath=/r/.claude/worktrees/a/iOS/./x/../A.xcarchive"])
 }

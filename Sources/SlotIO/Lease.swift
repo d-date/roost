@@ -61,9 +61,10 @@ enum Busy {
       // A SIGKILLed `roost run` never marked escaped descendants, so look for them before freeing.
       guard groupIsAlive(group) else { return scanCwd(slot, record: record, killStopped: false) }
       if !record.runner.isAlive && group.isStopped {
-        // `roost run` died between spawn and SIGCONT: the build never ran.
+        // `roost run` died between spawn and SIGCONT, or after the build was stopped: the group is reclaimed,
+        // but a descendant that left it before the stop may still work in the slot.
         _ = kill(-group.pid, SIGKILL)
-        return waitForGroupToEnd(group) ? .free : .busy(record)
+        return waitForGroupToEnd(group) ? scanCwd(slot, record: record, killStopped: false) : .busy(record)
       }
       return .busy(record)
     }

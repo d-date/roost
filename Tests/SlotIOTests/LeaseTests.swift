@@ -360,3 +360,23 @@ func ownerRecordWithReservedPidIsRejected(_ pid: pid_t) throws {
   #expect(Busy.check(paths) == .busy(record))
   #expect(spawned.isAlive)
 }
+
+/// A build stopped after a descendant left its group, then `roost run` was SIGKILLed: reclaiming the stopped
+/// group must not free the slot while the escaped descendant still works in it.
+@Test func reclaimedStoppedGroupWithEscapedProcessInSlotStaysBusy() async throws {
+  let f: Fixture = Fixture()
+  let paths: SlotPaths = try f.slot(0)
+  let pid: pid_t = try spawn(["/bin/sleep", "30"])
+  let spawned: ProcessIdentity = try #require(ProcessIdentity.of(pid))
+  defer { cleanUp(spawned) }
+  kill(pid, SIGSTOP)
+  try await waitUntil { spawned.isStopped }
+  let escapedPid: pid_t = try spawn(["/bin/sleep", "30"], cwd: paths.tree.string)
+  let escaped: ProcessIdentity = try #require(ProcessIdentity.of(escapedPid))
+  defer { cleanUp(escaped) }
+  try await waitUntil { ProcessProbe.pids(withCwdUnder: paths.tree.string).contains(escapedPid) }
+  let record: OwnerRecord = owner(runner: try deadIdentity(), group: spawned)
+  try record.write(to: paths.owner)
+  #expect(Busy.check(paths) == .busy(record))
+  #expect(escaped.isAlive)
+}

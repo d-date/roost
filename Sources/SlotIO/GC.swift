@@ -32,6 +32,10 @@ public enum GC {
     afterMeasuring: () async throws -> Void = {},
     onFailure: (Int, any Error) -> Void = { (_: Int, _: any Error) in }
   ) async throws -> [GCAction] {
+    // Passes over one repo run one at a time: a second pass would count what the first removes and evict more.
+    // The after-run enforce (`capOnly`) skips instead of waiting.
+    guard let lock: CInt = try lockRepo(layout, wait: !capOnly) else { return [] }
+    defer { _ = Darwin.close(lock) }
     let slots: [Candidate] = try await measure(layout: layout, derivedDataRoot: derivedDataRoot)
     try await afterMeasuring()
     var actions: [GCAction] = []
@@ -71,6 +75,22 @@ public enum GC {
       }
     }
     return actions
+  }
+
+  /// A descriptor holding `flock` on `<repoRoot>/.gc-lock`; nil when there is no repo directory, or when
+  /// another pass holds the lock and `wait` is false.
+  private static func lockRepo(_ layout: SlotLayout, wait: Bool) throws(Errno) -> CInt? {
+    guard let repo: Dir = try layout.openRepoRoot() else { return nil }
+    let fd: CInt = openat(repo.fd.rawValue, ".gc-lock", O_RDONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
+    if fd < 0 { throw Errno(rawValue: errno) }
+    while flock(fd, wait ? LOCK_EX : LOCK_EX | LOCK_NB) != 0 {
+      let error: Int32 = errno
+      if error == EINTR { continue }
+      _ = Darwin.close(fd)
+      if error == EWOULDBLOCK { return nil }
+      throw Errno(rawValue: error)
+    }
+    return fd
   }
 
   struct Candidate {

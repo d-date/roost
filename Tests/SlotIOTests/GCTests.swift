@@ -297,3 +297,20 @@ private final class Failures: @unchecked Sendable {
   #expect(try !f.exists(0))
   #expect((try? Dir.open(admin).names()) ?? [] == ["other"])
 }
+
+/// An after-run enforce that starts while `roost gc` is mid-pass must not evict on top of it: together they would
+/// remove two slots where the cap needs one.
+@Test func overlappingPassesEvictOnlyWhatTheCapNeeds() async throws {
+  let f: Fixture = Fixture()
+  for k in 0..<3 { try f.slot(k, daysAgo: 3 - k, bytes: 64 * 1024) }
+  var total: Int64 = 0
+  for k in 0..<3 { total += try Disk.allocatedBytes(f.layout.slot(k).root) }
+  let cap: Int64 = total - 1
+  let config: Config = f.config(slots: 3)
+  _ = try await GC.collect(
+    layout: f.layout, config: config, now: now, dryRun: false, derivedDataRoot: f.derivedRoot, capBytes: cap,
+    afterMeasuring: { () async throws -> Void in
+      await Disk.enforce(layout: f.layout, config: config, derivedDataRoot: f.derivedRoot, capBytes: cap)
+    })
+  #expect(try f.layout.existingSlots() == [1, 2])
+}

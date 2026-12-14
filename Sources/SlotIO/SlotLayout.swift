@@ -52,7 +52,7 @@ public struct SlotLayout: Sendable {
   }
 
   /// Nil when the cache root or the repo directory does not exist.
-  private func openRepoRoot() throws(Errno) -> Dir? {
+  func openRepoRoot() throws(Errno) -> Dir? {
     do {
       return try Dir.open(cacheRoot).descend(FilePath(repoKey), create: false)
     } catch .noSuchFileOrDirectory {

@@ -139,7 +139,7 @@ let m = PathMapper(sourceRoot: "/r/.claude/worktrees/a", slotRoot: "/c/slot-1/tr
 ```
 
 - [ ] **Step 2: Run** `swift test --filter SlotCoreTests`; expected: compile failure.
-- [ ] **Step 3: Implement.** `mapArguments` handles `-flag=value`, `-flag value`, and bare absolute paths; a path maps only when it equals the source root or starts with `sourceRoot + "/"`. Output-flag values are never mapped; relative ones are resolved against `callerCwd` with lexical `..`/`.` normalisation. `OutputRewriter` works on bytes: emit everything up to the last `\n`; hold back at most `slotRoot.utf8.count` trailing bytes that could start a match; when the held line exceeds `maxLineBytes`, flush it minus that tail. A match counts when the next byte is `/`, `:`, `'`, `"`, `)`, whitespace, or end of stream.
+- [ ] **Step 3: Implement.** `mapArguments` handles `-flag=value`, `-flag value`, and bare absolute paths; a path maps only when it equals the source root or starts with `sourceRoot + "/"`. Output-flag values are never mapped; relative ones are made absolute against `callerCwd` with their `.`/`..` components kept, so the kernel resolves them as the caller would. `OutputRewriter` works on bytes: emit everything up to the last `\n`; hold back at most `slotRoot.utf8.count` trailing bytes that could start a match; when the held line exceeds `maxLineBytes`, flush it minus that tail. A match counts when the next byte is `/`, `:`, `'`, `"`, `)`, whitespace, or end of stream.
 - [ ] **Step 4: Run** `swift test --filter SlotCoreTests`; expected: pass.
 - [ ] **Step 5: Commit** `git commit -am "Add path mapping and boundary-aware output rewriting"`
 

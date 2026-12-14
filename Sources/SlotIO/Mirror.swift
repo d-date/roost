@@ -25,6 +25,7 @@ enum Mirror {
     let slot: Dir = try Dir.open(slotTree)
     var stats: MirrorStats = MirrorStats()
     var present: Set<String> = []
+    let physicalRoot: String = realPath(sourceRoot).string
 
     for path in inputs {
       try readHook(path)
@@ -57,7 +58,12 @@ enum Mirror {
         stats.written += 1
         present.insert(path)
       case .symlink:
-        let target: String = try sourceDir.readLink(name)
+        var target: String = try sourceDir.readLink(name)
+        // A relative target that leaves the source would resolve beside the slot; aim it where the source's does.
+        if !target.hasPrefix("/") {
+          let resolved: String = physicalPath(physicalRoot + "/" + parent + "/" + target)
+          if resolved != physicalRoot && !resolved.hasPrefix(physicalRoot + "/") { target = resolved }
+        }
         let slotDir: Dir = try slot.descend(FilePath(parent), create: true)
         if try slotDir.entry(name) == .symlink, try slotDir.readLink(name) == target {
           stats.unchanged += 1

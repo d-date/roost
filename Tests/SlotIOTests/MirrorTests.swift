@@ -207,3 +207,15 @@ extension String {
   #expect(try read(f.slot, ".l.slot-tmp") == "also input")
   #expect(try f.slot.list().sorted() == [".a.slot-tmp", ".l.slot-tmp", "a", "l"])
 }
+
+@Test func relativeSymlinkLeavingSourceGetsAbsoluteTarget() throws {
+  let f = Fixture()
+  try put(f.source, "sub/x", "x")
+  try Dir.open(f.source.path).descend(FilePath("sub"), create: false).replaceSymlink("up", target: "../../shared")
+  try f.source.symlink("in", to: "sub/x")
+  #expect(try f.sync(["sub/x", "sub/up", "in"]).written == 3)
+  let outside: String = realPath(f.source.path).removingLastComponent().appending("shared").string
+  #expect(try Dir.open(f.slot.path).descend(FilePath("sub"), create: false).readLink("up") == outside)
+  #expect(try Dir.open(f.slot.path).readLink("in") == "sub/x")
+  #expect(try f.sync(["sub/x", "sub/up", "in"]).unchanged == 3)
+}

@@ -8,8 +8,11 @@ import SystemPackage
 // single-copy atomic on arm64 and x86_64, which is all the handlers need. Switch to Atomic when the floor is 15.
 /// The build's pgid while it runs, for the signal handlers; 0 before spawn.
 nonisolated(unsafe) private var forwardGroup: Int32 = 0
-/// A signal that arrived after the handlers were installed but before the pgid was known.
-nonisolated(unsafe) private var pendingSignal: Int32 = 0
+/// Signals that arrived while `forwardGroup` was 0, one byte each, for the run to forward once the pgid is known.
+/// A pipe rather than a variable: a handler that read 0 just before the pgid was published may store its signal
+/// after the run last looked, and the run reads the pipe for as long as the build runs. Never closed, so a late
+/// handler cannot write to a reused descriptor.
+nonisolated(unsafe) private var queuedSignals: (read: Int32, write: Int32) = (-1, -1)
 private let forwardedSignals: [Int32] = [SIGINT, SIGTERM, SIGHUP]
 // ponytail: the globals above serve one slot run at a time, so a process runs at most one; per-run
 // forwarding state behind a registry if a host ever needs concurrent runs.
@@ -206,7 +209,7 @@ public enum Runner {
           if getenv("ROOST_TEST_PAUSE_BEFORE_CONT") != nil { try? await Task.sleep(for: .seconds(60)) }
         #endif
         forwardGroup = pid
-        if pendingSignal != 0 { _ = kill(-pid, pendingSignal) }
+        forwardQueuedSignals(to: pid)
         handed = handTerminal(to: pid, tty: tty)
         _ = kill(pid, SIGCONT)
         let sources: [(CInt, FileDescriptor)] = [(out.read, stdout), (err.read, stderr)]
@@ -222,6 +225,7 @@ public enum Runner {
         // ponytail: 50 ms poll on the leader; a kqueue NOTE_EXIT wait if the latency ever matters.
         while leader.isAlive {
           try? await Task.sleep(for: .milliseconds(50))
+          forwardQueuedSignals(to: pid)
           // A build stopped by job control (Ctrl-Z, or SIGTTIN while we lack the terminal): stop with it, as a shell
           // job would, so the shell regains the terminal; on `fg`, hand the terminal back and continue the build.
           guard tty >= 0, leader.isStopped else { continue }
@@ -387,9 +391,21 @@ private func withoutTTOU<T>(_ body: () -> T) -> T {
 
 /// Returns the replaced actions. A signal already ignored (`nohup`) stays ignored.
 private func installForwarding() -> [(Int32, sigaction)] {
-  // Touching both globals here initializes them before any handler can run.
+  // Touching both globals here initializes them before any handler can run; the handlers only read them.
   forwardGroup = 0
-  pendingSignal = 0
+  if queuedSignals.read < 0 {
+    var fds: [CInt] = [-1, -1]
+    if pipe(&fds) == 0 {
+      for fd in fds {
+        _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
+        _ = fcntl(fd, F_SETFL, O_NONBLOCK)
+      }
+      queuedSignals = (fds[0], fds[1])
+    }
+  }
+  // Left over from an earlier run in this process.
+  var byte: UInt8 = 0
+  while queuedSignals.read >= 0 && Darwin.read(queuedSignals.read, &byte, 1) == 1 {}
   var saved: [(Int32, sigaction)] = []
   for sig in forwardedSignals {
     var old: sigaction = sigaction()
@@ -402,7 +418,8 @@ private func installForwarding() -> [(Int32, sigaction)] {
       if pgid > 0 {
         _ = kill(-pgid, sig)
       } else {
-        pendingSignal = sig
+        var byte: UInt8 = UInt8(truncatingIfNeeded: sig)
+        _ = write(queuedSignals.write, &byte, 1)
       }
       errno = savedErrno
     }
@@ -418,6 +435,12 @@ private func installForwarding() -> [(Int32, sigaction)] {
   var old: sigaction = sigaction()
   if sigaction(SIGPIPE, &ignore, &old) == 0 { saved.append((SIGPIPE, old)) }
   return saved
+}
+
+/// Sends `pgid`'s group the signals queued while it was unknown.
+private func forwardQueuedSignals(to pgid: pid_t) {
+  var byte: UInt8 = 0
+  while queuedSignals.read >= 0 && Darwin.read(queuedSignals.read, &byte, 1) == 1 { _ = kill(-pgid, Int32(byte)) }
 }
 
 private func isIgnored(_ action: sigaction) -> Bool {

@@ -279,3 +279,18 @@ extension String {
   #expect(try read(f.slot, "foo.swift") == "x")
   #expect(try f.slot.list() == ["foo.swift"])
 }
+
+/// A versioned framework's links stay inside it: copied verbatim, they still work after the build copies the
+/// framework elsewhere (embedding), which a path rebased from the tree root would not.
+@Test func symlinkChainInsideTheSourceIsCopiedVerbatim() throws {
+  let f = Fixture()
+  try put(f.source, "vendor/Bar.framework/Versions/A/Bar", "bin")
+  let framework: Dir = try Dir.open(f.source.path).descend(FilePath("vendor/Bar.framework"), create: false)
+  try framework.descend(FilePath("Versions"), create: false).replaceSymlink("Current", target: "A")
+  try framework.replaceSymlink("Bar", target: "Versions/Current/Bar")
+  let inputs: [String] = ["vendor/Bar.framework/Versions/A/Bar", "vendor/Bar.framework/Versions/Current", "vendor/Bar.framework/Bar"]
+  #expect(try f.sync(inputs).written == 3)
+  let slotFramework: Dir = try Dir.open(f.slot.path).descend(FilePath("vendor/Bar.framework"), create: false)
+  #expect(try slotFramework.readLink("Bar") == "Versions/Current/Bar")
+  #expect(try read(f.slot, "vendor/Bar.framework/Bar") == "bin")
+}

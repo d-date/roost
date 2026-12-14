@@ -1,3 +1,4 @@
+import Darwin
 import SystemPackage
 
 struct MirrorStats: Equatable {
@@ -64,16 +65,17 @@ enum Mirror {
       case .symlink:
         var target: String = try sourceDir.readLink(name)
         // A relative target that leaves the source would resolve beside the slot; aim it where the source's does.
-        // One that lands inside, but not where its text reads from the link (it climbs above the root and back in
-        // by the root's own name, or passes through a symlink, possibly one leading outside and back), may not
-        // find its way to the same file in the slot, so it is rewritten relative to the link.
+        // One that lands inside but leaves the root on the way (it climbs above the root and back in by the root's
+        // own name, or passes through a link that leads outside and back) would not come back into the slot, so it
+        // is rewritten relative to the link. Chains that stay inside (`Bar -> Versions/Current/Bar`) are verbatim.
         if !target.hasPrefix("/") {
           let resolved: String = physicalPath(physicalRoot + "/" + parent + "/" + target)
           if resolved != physicalRoot && !resolved.hasPrefix(physicalRoot + "/") {
             target = resolved
           } else {
             let below: String = String(resolved.dropFirst(physicalRoot.count).drop { (c: Character) -> Bool in c == "/" })
-            if lexicalPath(target, from: parent) != below {
+            let linkDir: String = parent.isEmpty ? physicalRoot : physicalRoot + "/" + parent
+            if leavesRoot(target, from: linkDir, root: physicalRoot) {
               let up: [String] = Array(repeating: "..", count: parent.split(separator: "/").count)
               target = (below.isEmpty ? up : up + [below]).joined(separator: "/")
               if target.isEmpty { target = "." }
@@ -119,18 +121,36 @@ enum Mirror {
     }
   }
 
-  /// Where `target` names, read as text from the directory `parent` (both relative to the root); nil when it goes
-  /// above the root.
-  private static func lexicalPath(_ target: String, from parent: String) -> String? {
-    var components: [Substring] = parent.split(separator: "/")
-    for component in target.split(separator: "/") where component != "." {
-      if component != ".." {
-        components.append(component)
-      } else if components.popLast() == nil {
-        return nil
+  /// Whether resolving `target` from the physical directory `start`, one component at a time and following symlinks,
+  /// steps outside `root` (or through an absolute link, which the slot keeps pointing at the source). A missing
+  /// component ends the walk: the rest dangles in the slot as in the source.
+  private static func leavesRoot(_ target: String, from start: String, root: String) -> Bool {
+    var current: String = start
+    var pending: [Substring] = target.split(separator: "/").reversed()
+    var hops: Int = 0
+    var buffer: [CChar] = [CChar](repeating: 0, count: Int(PATH_MAX))
+    while let component: Substring = pending.popLast() {
+      if component == "." { continue }
+      current = component == ".." ? directory(of: current) : current + "/" + component
+      if current != root && !current.hasPrefix(root + "/") { return true }
+      let n: Int = readlink(current, &buffer, buffer.count)
+      guard n > 0 else {
+        if errno == EINVAL { continue }
+        return false
       }
+      hops += 1
+      // ponytail: a loop dangles the same way in the slot, so it is left verbatim.
+      if hops > 40 { return false }
+      let link: String = String(decoding: buffer[..<n].map { (c: CChar) -> UInt8 in UInt8(bitPattern: c) }, as: UTF8.self)
+      if link.hasPrefix("/") { return true }
+      current = directory(of: current)
+      pending += link.split(separator: "/").reversed()
     }
-    return components.joined(separator: "/")
+    return false
+  }
+
+  private static func directory(of path: String) -> String {
+    String(path[..<(path.lastIndex(of: "/") ?? path.startIndex)])
   }
 
   private static func split(_ path: String) -> (parent: String, name: String) {

@@ -528,4 +528,33 @@ extension CLITests {
     #expect(r.exited && r.status == 0)
     #expect(r.output.contains("got hi"))
   }
+
+  /// From a pre-commit hook, git exports GIT_DIR and GIT_INDEX_FILE; roost's own git must ignore them (or it
+  /// rejects the warm slot and checks the new one out into the commit's index), while the build still sees them.
+  @Test func runFromPreCommitHookKeepsTheCommit() async throws {
+    let box: Sandbox = try await Sandbox()
+    let hook: FileDescriptor = try FileDescriptor.open(
+      box.main.appending(".git/hooks/pre-commit"), .writeOnly, options: [.create, .truncate],
+      permissions: [.ownerReadWriteExecute])
+    try hook.closeAfter {
+      _ = try hook.writeAll(
+        "#!/bin/sh\nexec '\(binary)' run --slot-count 1 -- /bin/sh -c 'test -n \"$GIT_INDEX_FILE\"'\n".utf8)
+    }
+    let git: Git = Git(box.worktree, environment: box.environment)
+    for round in ["one", "two"] {
+      let fd: FileDescriptor = try FileDescriptor.open(
+        box.worktree.appending("\(round).txt"), .writeOnly, options: [.create], permissions: [.ownerReadWrite])
+      try fd.close()
+      try await git.run(["add", "\(round).txt"])
+      try await git.run(["commit", "-q", "-m", round])
+      #expect(try await git.run(["show", "--name-only", "--format=", "HEAD"]) == "\(round).txt\n")
+      if round == "one" {
+        try FileDescriptor.open(
+          realPath(box.layout.slot(0).tree).appending("marker"), .writeOnly, options: [.create],
+          permissions: [.ownerReadWrite]
+        ).close()
+      }
+    }
+    #expect(access(realPath(box.layout.slot(0).tree).appending("marker").string, F_OK) == 0)
+  }
 }

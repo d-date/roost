@@ -11,10 +11,20 @@ struct Git: Sendable {
     let directory: FilePath
     private let environment: Subprocess.Environment
 
+    /// Repository-local variables (`git rev-parse --local-env-vars`) are unset: a hook or `rebase -x` exports
+    /// GIT_DIR and GIT_INDEX_FILE, which would point roost's `-C` git at the caller's repository and index.
+    /// The build itself still inherits them.
     init(_ directory: FilePath, environment: Subprocess.Environment = .inherit) {
         self.directory = directory
-        self.environment = environment
+        self.environment = environment.updating(Git.localVariables)
     }
+
+    private static let localVariables: [Subprocess.Environment.Key: String?] = [
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES": nil, "GIT_CONFIG": nil, "GIT_CONFIG_PARAMETERS": nil,
+        "GIT_CONFIG_COUNT": nil, "GIT_OBJECT_DIRECTORY": nil, "GIT_DIR": nil, "GIT_WORK_TREE": nil,
+        "GIT_IMPLICIT_WORK_TREE": nil, "GIT_GRAFT_FILE": nil, "GIT_INDEX_FILE": nil, "GIT_NO_REPLACE_OBJECTS": nil,
+        "GIT_REPLACE_REF_BASE": nil, "GIT_PREFIX": nil, "GIT_SHALLOW_FILE": nil, "GIT_COMMON_DIR": nil,
+    ]
 
     // MARK: - Run helpers
 

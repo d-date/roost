@@ -287,7 +287,10 @@ private func hookInput(cwd: FilePath, command: String) -> String {
 /// Runs `roost <args>` under `/bin/sh` as the leader of a new session whose stdin, stdout and stderr are the pty
 /// slave `slave`. The pty becomes the session's controlling terminal and roost runs in its foreground group, as a
 /// command typed at an interactive shell does.
-private func spawnOnTerminal(_ args: [String], slave: String, cwd: FilePath, home: FilePath) throws -> pid_t {
+/// `script` is the sh script that runs roost as `"$0" "$@"`.
+private func spawnOnTerminal(
+  _ args: [String], slave: String, cwd: FilePath, home: FilePath, script: String = "\"$0\" \"$@\"; exit $?"
+) throws -> pid_t {
   var attr: posix_spawnattr_t? = nil
   posix_spawnattr_init(&attr)
   defer { posix_spawnattr_destroy(&attr) }
@@ -312,7 +315,7 @@ private func spawnOnTerminal(_ args: [String], slave: String, cwd: FilePath, hom
   }
   env += overrides.map { (k: String, v: String) -> String in "\(k)=\(v)" }
   // `; exit` keeps sh from exec'ing roost, so sh stays the session leader.
-  let argv: [String] = ["sh", "-c", "\"$0\" \"$@\"; exit $?", binary] + args
+  let argv: [String] = ["sh", "-c", script, binary] + args
   var cenv: [UnsafeMutablePointer<CChar>?] = env.map { (s: String) -> UnsafeMutablePointer<CChar>? in strdup(s) } + [nil]
   var cargs: [UnsafeMutablePointer<CChar>?] = argv.map { (a: String) -> UnsafeMutablePointer<CChar>? in strdup(a) } + [nil]
   defer { for q in cargs + cenv { free(q) } }
@@ -408,5 +411,46 @@ extension CLITests {
       }
     }
     #expect(String(decoding: output, as: UTF8.self).contains("Continue? "))
+  }
+}
+
+/// Reads the pty until `pid` exits or `seconds` pass; on timeout kills the session's processes and the slot's.
+private func readUntilExit(
+  _ master: Int32, pid: pid_t, box: Sandbox, seconds: Int = 15
+) -> (output: String, status: Int32, exited: Bool) {
+  var output: [UInt8] = []
+  var status: Int32 = 0
+  var chunk: [UInt8] = [UInt8](repeating: 0, count: 4096)
+  let deadline: ContinuousClock.Instant = ContinuousClock.now + .seconds(seconds)
+  while ContinuousClock.now < deadline {
+    var fds: [pollfd] = [pollfd(fd: master, events: Int16(POLLIN), revents: 0)]
+    if poll(&fds, 1, 100) > 0 {
+      let n: Int = read(master, &chunk, chunk.count)
+      if n > 0 { output += chunk[..<n] }
+    }
+    if waitpid(pid, &status, WNOHANG) == pid { return (String(decoding: output, as: UTF8.self), status, true) }
+  }
+  _ = kill(-pid, SIGKILL)
+  _ = waitpid(pid, &status, 0)
+  for left in ProcessProbe.pids(withCwdUnder: realPath(box.layout.slot(0).tree).string) { kill(left, SIGKILL) }
+  return (String(decoding: output, as: UTF8.self), status, false)
+}
+
+extension CLITests {
+  /// The terminal is decided by the controlling terminal, not stdin: a build that opens /dev/tty while roost's
+  /// stdin is /dev/null must get the terminal instead of stopping on SIGTTIN unseen.
+  @Test func buildOpeningTheTerminalRunsWithStdinRedirected() async throws {
+    let box: Sandbox = try await Sandbox()
+    let master: Int32 = posix_openpt(O_RDWR | O_NOCTTY)
+    defer { _ = close(master) }
+    #expect(master >= 0 && grantpt(master) == 0 && unlockpt(master) == 0)
+    let pid: pid_t = try spawnOnTerminal(
+      ["run", "--slot-count", "1", "--", "/bin/sh", "-c", "read x </dev/tty; echo \"got $x\""],
+      slave: String(cString: ptsname(master)), cwd: box.worktree, home: box.home,
+      script: "\"$0\" \"$@\" </dev/null; exit $?")
+    _ = "hi\n".withCString { (s: UnsafePointer<CChar>) -> Int in write(master, s, 3) }
+    let r: (output: String, status: Int32, exited: Bool) = readUntilExit(master, pid: pid, box: box)
+    #expect(r.exited && r.status == 0)
+    #expect(r.output.contains("got hi"))
   }
 }

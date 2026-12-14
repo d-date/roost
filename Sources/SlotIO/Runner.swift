@@ -171,6 +171,9 @@ public enum Runner {
       stop.closeRead()
       stop.closeWrite()
     }
+    // The controlling terminal, which stdin need not be (`</dev/null`, a pipe); -1 when there is none (the hook).
+    let tty: CInt = open("/dev/tty", O_RDWR | O_NOCTTY | O_CLOEXEC)
+    defer { if tty >= 0 { _ = Darwin.close(tty) } }
     var group: ProcessIdentity? = nil
     var spawned: Bool = false
     var handed: Bool = false
@@ -197,7 +200,7 @@ public enum Runner {
         #endif
         forwardGroup = pid
         if pendingSignal != 0 { _ = kill(-pid, pendingSignal) }
-        handed = handTerminal(to: pid)
+        handed = handTerminal(to: pid, tty: tty)
         _ = kill(pid, SIGCONT)
         let sources: [(CInt, FileDescriptor)] = [(out.read, stdout), (err.read, stderr)]
         let stopRead: CInt = stop.read
@@ -212,10 +215,10 @@ public enum Runner {
           try? await Task.sleep(for: .milliseconds(50))
           // A build stopped by job control (Ctrl-Z, or SIGTTIN while we lack the terminal): stop with it, as a shell
           // job would, so the shell regains the terminal; on `fg`, hand the terminal back and continue the build.
-          guard isatty(0) != 0, leader.isStopped else { continue }
-          if handed { takeTerminalBack() }
+          guard tty >= 0, leader.isStopped else { continue }
+          if handed { takeTerminalBack(tty) }
           _ = kill(getpid(), SIGTSTP)
-          handed = handTerminal(to: pid)
+          handed = handTerminal(to: pid, tty: tty)
           _ = kill(-pid, SIGCONT)
         }
         Busy.terminate(leader)
@@ -226,12 +229,12 @@ public enum Runner {
       }.terminationStatus
     } catch {
       drain(group)
-      if handed { takeTerminalBack() }
+      if handed { takeTerminalBack(tty) }
       if !spawned { throw RunnerError(description: "\(error)", spawnFailed: true) }
       throw error
     }
     drain(group)
-    if handed { takeTerminalBack() }
+    if handed { takeTerminalBack(tty) }
     return exitStatus(status)
   }
 
@@ -333,15 +336,15 @@ public enum Runner {
   }
 }
 
-/// Makes `pgid` the foreground group of the terminal on stdin, if stdin is a terminal whose foreground group is
-/// ours (an interactive `roost run`); otherwise changes nothing. A build in its own group would otherwise get
-/// SIGTTIN on reading the terminal. Returns whether the terminal was handed over.
-private func handTerminal(to pgid: pid_t) -> Bool {
-  guard isatty(0) != 0, tcgetpgrp(0) == getpgrp() else { return false }
-  return withoutTTOU { tcsetpgrp(0, pgid) == 0 }
+/// Makes `pgid` the foreground group of the controlling terminal `tty`, if its foreground group is ours (an
+/// interactive `roost run`); otherwise changes nothing. A build in its own group would otherwise get SIGTTIN on
+/// reading the terminal. Returns whether the terminal was handed over.
+private func handTerminal(to pgid: pid_t, tty: CInt) -> Bool {
+  guard tty >= 0, tcgetpgrp(tty) == getpgrp() else { return false }
+  return withoutTTOU { tcsetpgrp(tty, pgid) == 0 }
 }
 
-private func takeTerminalBack() { _ = withoutTTOU { tcsetpgrp(0, getpgrp()) } }
+private func takeTerminalBack(_ tty: CInt) { _ = withoutTTOU { tcsetpgrp(tty, getpgrp()) } }
 
 /// tcsetpgrp from a background group raises SIGTTOU unless it is blocked.
 private func withoutTTOU<T>(_ body: () -> T) -> T {

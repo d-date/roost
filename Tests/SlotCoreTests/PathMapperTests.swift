@@ -47,3 +47,8 @@ private let m = PathMapper(
     #expect(resolving.mapArguments(["/r/a/../b", "--package-path=/r/a/x/../../b", "/r/a/x/../y"])
             == ["/r/a/../b", "--package-path=/r/a/x/../../b", "/c/slot-1/tree/y"])
 }
+
+@Test func relativeArgumentWithDotDotAfterItsStartLeavingSourceBecomesCallerAbsolute() {
+    #expect(m.mapArguments(["--package-path", "./../../b", "--package-path=sub/../../../b"])
+            == ["--package-path", "/r/.claude/worktrees/b", "--package-path=/r/.claude/worktrees/b"])
+}

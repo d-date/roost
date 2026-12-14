@@ -70,14 +70,15 @@ public struct PathMapper: Sendable {
     // Maps a path that equals sourceRoot or starts with sourceRoot + "/". A relative path that climbs out of the
     // source root would climb out of the slot instead, so it becomes the absolute path the caller meant.
     func mapPath(_ path: String) -> String? {
-        if path == ".." || path.hasPrefix("../") {
+        let climbs: Bool = path.split(separator: "/").contains("..")
+        if climbs && !path.hasPrefix("/") {
             let absolute: String = lexicalNormalize(callerCwd + "/" + path)
             return absolute == sourceRoot || absolute.hasPrefix(sourceRoot + "/") ? nil : absolute
         }
         guard path.hasPrefix("/") else { return mapUnderSource(path) }
         // `<source>/../b` starts with the source root but leaves it; only the resolved path says where it lands.
         // One that stays outside passes through as written, and the kernel resolves it the same way.
-        if path.split(separator: "/").contains("..") {
+        if climbs {
             return mapUnderSource(physical(path))
         }
         if let mapped = mapUnderSource(path) {

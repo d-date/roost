@@ -406,6 +406,26 @@ private func leasedCheck(_ slot: SlotPaths) throws -> BusyState? {
     #expect(r.status == 0, "\(r.err)")
   }
 
+  /// `worktree add` SIGKILLed before `update-ref` leaves a null HEAD; killed during the checkout, it leaves the
+  /// registration `locked`. Either way the next runs must recreate the tree, not fail on it forever.
+  @Test(arguments: [true, false]) func interruptedWorktreeAddIsRecreated(nullHead: Bool) async throws {
+    let repo: TempRepo = try await TempRepo()
+    let wt: FilePath = try await repo.addWorktree(name: "agent-1")
+    let cache: TempDir = try TempDir()
+    #expect(try await run(["/usr/bin/true"], cwd: wt, cache: cache).status == 0)
+    let tree: FilePath = realPath(slot0(repo, cache).tree)
+    let gitDir: FilePath = try await Git(tree).gitDir()
+    let fd: FileDescriptor = try FileDescriptor.open(
+      gitDir.appending(nullHead ? "HEAD" : "locked"), .writeOnly, options: [.create, .truncate],
+      permissions: [.ownerReadWrite])
+    try fd.closeAfter { _ = try fd.writeAll(((nullHead ? String(repeating: "0", count: 40) : "initializing") + "\n").utf8) }
+    if !nullHead { try Dir.open(tree).remove(".git") }
+    for _ in 0..<2 {
+      let r: Captured = try await run(["/usr/bin/true"], cwd: wt, cache: cache)
+      #expect(r.status == 0, "\(r.err)")
+    }
+  }
+
   @Test func newCommitIsResetIntoSlotWithoutTouchingUnchangedFiles() async throws {
     let repo: TempRepo = try await TempRepo()
     let wt: FilePath = try await repo.addWorktree(name: "agent-1")

@@ -86,10 +86,11 @@ struct Git: Sendable {
         try await run(["rev-parse", "--symbolic-full-name", "HEAD"]).withoutTrailingNewlines == "HEAD"
     }
 
-    /// Returns the commit SHA of HEAD, or nil when HEAD is unborn.
+    /// Returns the commit SHA of HEAD, or nil when HEAD is unborn or names no commit (the null id that an
+    /// interrupted `worktree add` leaves).
     func head() async throws -> String? {
         do {
-            return try await run(["rev-parse", "--verify", "HEAD"]).withoutTrailingNewlines
+            return try await run(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]).withoutTrailingNewlines
         } catch is GitError {
             return nil
         }
@@ -110,7 +111,8 @@ struct Git: Sendable {
     }
 
     func addWorktree(at path: FilePath, commit: String) async throws {
-        try await run(["worktree", "add", "--force", "--detach", path.string, commit])
+        // Twice: also over a registration left `locked` by an interrupted add; roost owns the path.
+        try await run(["worktree", "add", "--force", "--force", "--detach", path.string, commit])
     }
 
     func isAncestor(_ a: String, of b: String) async throws -> Bool {

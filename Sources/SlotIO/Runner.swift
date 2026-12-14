@@ -275,7 +275,8 @@ public enum Runner {
     else { return false }
     var named: String = String(decoding: link, as: UTF8.self)
     while named.last == "\n" { named.removeLast() }
-    guard realPath(FilePath(named)) == tree.appending(".git") else { return false }
+    guard realPath(FilePath(named)) == tree.appending(".git"), (try? await Git(tree).head()) ?? nil != nil
+    else { return false }
     return (try? await Git(tree).headIsDetached()) == true
   }
 

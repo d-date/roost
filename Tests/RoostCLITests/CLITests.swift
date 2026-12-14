@@ -587,11 +587,17 @@ extension CLITests {
 extension CLITests {
   /// `roost run -- … | head`: the reader goes away, so roost must end the build as a broken pipe would and release
   /// the slot, not die of SIGPIPE with the build still running in it.
-  @Test func closedStdoutEndsTheBuildAndReleasesTheSlot() async throws {
+  /// A build that ignores SIGPIPE gets EPIPE on its next write and ends as it chooses (here exit 9).
+  @Test(arguments: [
+    ("while :; do echo y; done", 128 + SIGPIPE),
+    ("trap '' PIPE; i=0; while [ $i -lt 400 ]; do echo y || exit 9; sleep 0.01; i=$((i+1)); done", 9),
+  ] as [(String, Int32)])
+  func closedStdoutEndsTheBuildAndReleasesTheSlot(build: String, expected: Int32) async throws {
     let box: Sandbox = try await Sandbox()
     let out: (readEnd: FileDescriptor, writeEnd: FileDescriptor) = try FileDescriptor.pipe()
+    let started: ContinuousClock.Instant = ContinuousClock.now
     let status: TerminationStatus = try await Subprocess.run(
-      .path(.init(binary)), arguments: ["run", "--slot-count", "1", "--", "/bin/sh", "-c", "while :; do echo y; done"],
+      .path(.init(binary)), arguments: ["run", "--slot-count", "1", "--", "/bin/sh", "-c", build],
       environment: box.environment, workingDirectory: .init(box.worktree.string), input: .none,
       output: .fileDescriptor(.init(rawValue: out.writeEnd.rawValue), closeAfterSpawningProcess: true), error: .discarded
     ) { (_: Execution<NoInput, FileDescriptorOutput, DiscardedOutput>) async throws -> Void in
@@ -599,7 +605,8 @@ extension CLITests {
       while Darwin.read(out.readEnd.rawValue, &byte, 1) == 1 && byte != UInt8(ascii: "\n") {}
       try out.readEnd.close()
     }.terminationStatus
-    #expect(status == .exited(128 + SIGPIPE))
+    #expect(status == .exited(expected))
+    #expect(ContinuousClock.now - started < .seconds(3))
     let slot: SlotPaths = box.layout.slot(0)
     #expect(try OwnerRecord.read(from: slot.owner) == nil)
     #expect(ProcessProbe.pids(withCwdUnder: realPath(slot.tree).string).isEmpty)

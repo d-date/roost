@@ -312,8 +312,6 @@ public enum Runner {
     var open: [Bool] = [Bool](repeating: true, count: sources.count)
     var stopping: Bool = false
     var buffer: [UInt8] = [UInt8](repeating: 0, count: 64 * 1024)
-    // A closed destination (`| head`): the build gets SIGPIPE, as on writing to a closed pipe itself, and the
-    // rest of its output is drained and dropped so the usual group draining can run.
     var broken: [Bool] = [Bool](repeating: false, count: sources.count)
     while open.contains(true) {
       var fds: [pollfd] = sources.indices.map { (i: Int) -> pollfd in
@@ -331,13 +329,19 @@ public enum Runner {
           open[i] = false
           continue
         }
-        let bytes: [UInt8] = rewriters[i].feed(buffer[..<n])
         do {
+          let bytes: [UInt8] = rewriters[i].feed(buffer[..<n])
           if !broken[i] { try sources[i].1.writeAll(bytes) }
         } catch let error as Errno where error == .brokenPipe {
-          let group: Int32 = forwardGroup
-          if !broken.contains(true) && group > 0 { _ = kill(-group, SIGPIPE) }
+          // A closed destination (`| head`): dropping our read end gives the build's next write its own SIGPIPE
+          // or EPIPE, as if it wrote to the closed pipe itself. Swapping in /dev/null keeps the descriptor valid
+          // for the caller's close. If that fails, the output is read and dropped instead.
           broken[i] = true
+          let null: CInt = Darwin.open("/dev/null", O_RDONLY | O_CLOEXEC)
+          if null >= 0 {
+            if dup2(null, sources[i].0) >= 0 { open[i] = false }
+            _ = Darwin.close(null)
+          }
         } catch {}
         if stopping { open[i] = false }
       }

@@ -229,3 +229,22 @@ extension String {
   #expect(try read(f.slot, "nested/x") == "kept")
   #expect(stats.deleted == 0)
 }
+
+/// `../../<source name>/f` climbs above the source and comes back in by the source's own name, which the slot's
+/// tree does not share: the slot gets the target relative to the link instead.
+@Test func relativeSymlinkReenteringSourceByNameGetsTargetBelowTheRoot() throws {
+  let f = Fixture()
+  try put(f.source, "f.txt", "hi")
+  let name: String = realPath(f.source.path).lastComponent!.string
+  let sub: Dir = try Dir.open(f.source.path).descend(FilePath("sub"), create: true)
+  try sub.replaceSymlink("reenter", target: "../../\(name)/f.txt")
+  try sub.replaceSymlink("root", target: "../../\(name)")
+  try sub.replaceSymlink("plain", target: "../f.txt")
+  let inputs: [String] = ["f.txt", "sub/reenter", "sub/root", "sub/plain"]
+  #expect(try f.sync(inputs).written == 4)
+  let slotSub: Dir = try Dir.open(f.slot.path).descend(FilePath("sub"), create: false)
+  #expect(try slotSub.readLink("reenter") == "../f.txt")
+  #expect(try slotSub.readLink("root") == "..")
+  #expect(try slotSub.readLink("plain") == "../f.txt")
+  #expect(try f.sync(inputs).unchanged == 4)
+}

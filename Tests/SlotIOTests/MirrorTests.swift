@@ -167,7 +167,8 @@ extension String {
   try Manifest.write(["a"], to: f.manifest)
   let stats = try f.sync(["a/b"], tracked: ["a"])
   #expect(try read(f.slot, "a/b") == "new")
-  #expect(stats.deleted == 0)
+  // The old file goes before the copy; the directory that replaces it stays.
+  #expect(stats.deleted == 1)
 }
 
 @Test func inputThatBecameSpecialFileIsRemovedFromSlot() throws {
@@ -263,4 +264,18 @@ extension String {
   #expect(try Dir.open(f.slot.path).readLink("out") == realPath(outside.path).string)
   #expect(try Dir.open(f.slot.path).readLink("in") == "f.txt")
   #expect(try f.sync(inputs).unchanged == 3)
+}
+
+/// On a case-insensitive volume, `Foo.swift` and `foo.swift` are one file: removing the old spelling after the new
+/// one was mirrored would delete it.
+@Test func caseOnlyRenameKeepsTheFile() throws {
+  let f = Fixture()
+  try put(f.source, "Probe", "")
+  guard access(f.source.path.appending("probe").string, F_OK) == 0 else { return }
+  try put(f.source, "foo.swift", "x")
+  try put(f.slot, "Foo.swift", "x")
+  try Manifest.write(["Foo.swift"], to: f.manifest)
+  _ = try f.sync(["foo.swift"], tracked: ["Foo.swift"])
+  #expect(try read(f.slot, "foo.swift") == "x")
+  #expect(try f.slot.list() == ["foo.swift"])
 }

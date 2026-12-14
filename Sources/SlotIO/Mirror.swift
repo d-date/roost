@@ -26,6 +26,10 @@ enum Mirror {
     var stats: MirrorStats = MirrorStats()
     var present: Set<String> = []
     let physicalRoot: String = realPath(sourceRoot).string
+    // Paths that are no longer inputs go first: on a case-insensitive volume, `Foo.swift` after a rename to
+    // `foo.swift` is the same file, and removing it after the copy would remove the new one.
+    let previous: Set<String> = old.union(trackedAtSlotHead)
+    try removeStale(previous.subtracting(inputs), in: slot, stats: &stats)
 
     for path in inputs {
       try readHook(path)
@@ -90,7 +94,15 @@ enum Mirror {
       }
     }
 
-    for path in old.union(trackedAtSlotHead).subtracting(present) where !path.hasSuffix("/") {
+    // Inputs the source no longer has.
+    try removeStale(previous.intersection(inputs).subtracting(present), in: slot, stats: &stats)
+
+    try Manifest.write(present, to: manifest)
+    return stats
+  }
+
+  private static func removeStale(_ paths: Set<String>, in slot: borrowing Dir, stats: inout MirrorStats) throws {
+    for path in paths where !path.hasSuffix("/") {
       let (parent, name): (String, String) = split(path)
       guard let slotDir: Dir = try existingDir(slot, parent) else { continue }
       // A directory here was not written by the mirror: it is a present input's ancestor
@@ -105,9 +117,6 @@ enum Mirror {
         } catch .noSuchFileOrDirectory {}
       }
     }
-
-    try Manifest.write(present, to: manifest)
-    return stats
   }
 
   /// Where `target` names, read as text from the directory `parent` (both relative to the root); nil when it goes

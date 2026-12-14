@@ -163,9 +163,7 @@ public enum Runner {
 
     // Subprocess's `.sequence` output cannot be used: Darwin's waitid reports the START_SUSPENDED child as
     // exited, so Subprocess cancels its reads before the build writes anything. The pipes are ours instead.
-    let out: Pipe = try Pipe()
-    let err: Pipe = try Pipe()
-    let stop: Pipe = try Pipe()
+    let (out, err, stop): (Pipe, Pipe, Pipe) = try Pipe.three()
     defer {
       out.closeRead()
       err.closeRead()
@@ -410,4 +408,19 @@ private struct Pipe {
 
   func closeRead() { _ = Darwin.close(read) }
   func closeWrite() { _ = Darwin.close(write) }
+
+  /// Creates three pipes, closing the ones already made if a later one fails (EMFILE), so none leak.
+  static func three() throws -> (Pipe, Pipe, Pipe) {
+    var made: [Pipe] = []
+    do {
+      while made.count < 3 { made.append(try Pipe()) }
+    } catch {
+      for p in made {
+        p.closeRead()
+        p.closeWrite()
+      }
+      throw error
+    }
+    return (made[0], made[1], made[2])
+  }
 }
